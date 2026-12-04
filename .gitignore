@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+data/
+downloads/
+cookies.txt
+*.part
+*.mp4
+*.mp3
+*.m4a
+*.webm
+*.mkv
+*.log
+.env
+.DS_Store

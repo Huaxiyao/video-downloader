@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>B站 & 抖音视频下载器</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- 顶部导航栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v12" />
+            <path d="m7 11 5 5 5-5" />
+            <path d="M5 20h14" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">B站 & 抖音视频下载器</h1>
+          <p class="brand-sub">粘贴链接或整段分享口令，自动提取画质与音频</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="connStatus" class="conn-pill conn-live" title="实时状态通道">
+          <span class="conn-dot" aria-hidden="true"></span><span id="connStatusText">实时连接</span>
+        </span>
+        <button id="btnOpenDirTop" class="btn btn-ghost" title="打开下载文件夹">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>下载目录</span>
+        </button>
+        <button id="btnToggleSettings" class="btn btn-ghost" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>设置 / Cookie</span>
+          <span id="cookieBadgeDot" class="status-dot hidden" title="已启用 Cookie"></span>
+        </button>
+        <button id="btnTheme" class="btn btn-icon" title="切换深浅色主题" aria-label="切换主题">
+          <svg id="themeIcon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 折叠设置面板 -->
+    <section id="settingsPanel" class="card settings-panel hidden">
+      <div class="panel-header">
+        <h2>下载与 Cookie 设置</h2>
+        <span id="ffmpegStatus" class="pill pill-muted">检测 ffmpeg...</span>
+      </div>
+
+      <div class="setting-group">
+        <label class="setting-label" for="inputDownloadDir">视频保存目录</label>
+        <div class="dir-row">
+          <input id="inputDownloadDir" type="text" class="text-input" placeholder="例如：D:\Videos" />
+          <button id="btnPickFolder" class="btn btn-secondary">选择文件夹</button>
+          <button id="btnSaveDir" class="btn btn-primary-soft">保存路径</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <label class="setting-label">Cookie 来源（解锁 B站 1080P/4K 高画质 &amp; 抖音防风控）</label>
+        <div class="segmented" id="cookieModeTabs" role="tablist">
+          <button type="button" class="seg-btn active" data-mode="none">不使用</button>
+          <button type="button" class="seg-btn" data-mode="browser">读取浏览器</button>
+          <button type="button" class="seg-btn" data-mode="raw">粘贴 Cookie 文本</button>
+          <button type="button" class="seg-btn" data-mode="file">导入 cookies.txt</button>
+        </div>
+
+        <!-- 模式 1：不使用 -->
+        <div class="cookie-pane" data-pane="none">
+          <p class="helper-text">
+            默认模式。B站可直接下载基础画质（480P/720P）；如果遇到 B站需要高画质或抖音提示需要 Cookie 验证，请切换到其他模式。
+          </p>
+        </div>
+
+        <!-- 模式 2：读取浏览器 -->
+        <div class="cookie-pane hidden" data-pane="browser">
+          <div class="inline-row">
+            <label for="selectBrowser" class="sub-label">选择已登录 B站 / 抖音 的浏览器：</label>
+            <select id="selectBrowser" class="select-input">
+              <option value="edge">Microsoft Edge</option>
+              <option value="chrome">Google Chrome</option>
+              <option value="firefox">Mozilla Firefox</option>
+              <option value="brave">Brave</option>
+            </select>
+          </div>
+          <p class="helper-text warning-tip">
+            提示：Windows 下 Chrome / Edge 运行时可能锁住 Cookie 数据库。如果下载时提示「读取浏览器 Cookie 失败」，请先关闭该浏览器再试，或改用更稳定的「粘贴 Cookie 文本」模式。
+          </p>
+        </div>
+
+        <!-- 模式 3：粘贴 Cookie 文本 -->
+        <div class="cookie-pane hidden" data-pane="raw">
+          <p class="helper-text">
+            推荐方式（无需关闭浏览器）：在浏览器打开 B站 或 抖音 并登录后，按 <code>F12</code> → <code>网络 (Network)</code> → 刷新页面点击任意请求 → 在右侧标头找到 <code>Cookie</code> 并复制其完整内容粘贴到下方。
+          </p>
+          <div class="raw-cookie-grid">
+            <div>
+              <label class="sub-label" for="inputCookieBili">B站 Cookie（选填）</label>
+              <textarea id="inputCookieBili" class="textarea-input" rows="2" placeholder="例如：SESSDATA=xxx; bili_jct=xxx; DedeUserID=xxx..."></textarea>
+            </div>
+            <div>
+              <label class="sub-label" for="inputCookieDouyin">抖音 Cookie（选填）</label>
+              <textarea id="inputCookieDouyin" class="textarea-input" rows="2" placeholder="例如：ttwid=xxx; sessionid=xxx; msToken=xxx..."></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- 模式 4：导入 cookies.txt -->
+        <div class="cookie-pane hidden" data-pane="file">
+          <p class="helper-text">
+            支持通过浏览器扩展（如 Get cookies.txt LOCALLY）导出的 Netscape 格式 <code>cookies.txt</code> 文件。
+          </p>
+          <div class="inline-row">
+            <label class="btn btn-secondary file-upload-btn">
+              <span>选择 cookies.txt 文件</span>
+              <input id="inputCookiesFile" type="file" accept=".txt" hidden />
+            </label>
+            <span id="cookiesFileStatus" class="helper-inline">尚未导入文件</span>
+          </div>
+        </div>
+
+        <div class="settings-footer">
+          <button id="btnSaveSettings" class="btn btn-primary">保存 Cookie 设置</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 主输入卡片 -->
+    <main>
+      <section class="card hero-card">
+        <div class="input-header">
+          <div class="platform-hints">
+            <span class="badge badge-bili">B站 Bilibili</span>
+            <span class="badge badge-douyin">抖音 Douyin</span>
+            <span class="hint-desc">支持完整网址、b23.tv / v.douyin.com 短链、BV号及整段 App 分享口令</span>
+          </div>
+        </div>
+
+        <div class="paste-box">
+          <textarea
+            id="urlInput"
+            rows="3"
+            placeholder="在这里粘贴视频链接或整段分享文案，例如：&#10;4.89 复制打开抖音，看看【某某的作品】... https://v.douyin.com/xxxxx/&#10;或 https://www.bilibili.com/video/BV1xx411c7mD"
+          ></textarea>
+        </div>
+
+        <!-- 实时提取预览 -->
+        <div id="extractedPreview" class="extracted-preview hidden">
+          <span id="extractedBadge" class="badge"></span>
+          <span id="extractedUrlText" class="extracted-url"></span>
+          <span id="batchActions" class="batch-actions hidden">
+            <button id="btnShowBatchPanel" class="btn btn-primary-soft btn-sm" type="button">批量解析详情</button>
+            <button id="btnBatchDownload" class="btn btn-primary btn-sm" type="button">全部下载</button>
+          </span>
+        </div>
+
+        <!-- 批量链接解析面板（逐条勾选） -->
+        <div id="batchPanel" class="batch-panel hidden">
+          <div class="batch-panel-head">
+            <span class="batch-panel-title">批量解析结果</span>
+            <span id="batchCount" class="count-pill">0</span>
+            <span class="batch-panel-spacer"></span>
+            <button id="btnBatchSelectAll" class="btn btn-ghost btn-sm" type="button">全选</button>
+            <button id="btnBatchInvert" class="btn btn-ghost btn-sm" type="button">反选</button>
+          </div>
+          <div id="batchList" class="batch-list"></div>
+          <div class="batch-panel-foot">
+            <span class="helper-inline">将以当前所选画质提交勾选的链接（并发上限 2，其余自动排队）</span>
+            <button id="btnBatchSubmit" class="btn btn-primary" type="button">下载勾选项 (0)</button>
+          </div>
+        </div>
+
+        <!-- 醒目错误引导条（比如需要配置 Cookie 时） -->
+        <div id="inlineAlert" class="inline-alert hidden" role="alert">
+          <div class="inline-alert-text" id="inlineAlertText"></div>
+          <div class="inline-alert-actions">
+            <button id="btnOpenCookieQuick" class="btn btn-primary-soft btn-sm hidden" type="button">去配置 Cookie</button>
+            <button id="btnDismissAlert" class="btn btn-ghost btn-sm" type="button">关闭</button>
+          </div>
+        </div>
+
+        <!-- 操作条 -->
+        <div class="action-bar">
+          <div class="action-left">
+            <button id="btnPaste" class="btn btn-secondary" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>粘贴剪贴板</span>
+            </button>
+            <button id="btnClearInput" class="btn btn-ghost" type="button">清空</button>
+            <button id="btnShowShortcuts" class="btn btn-ghost btn-sm" type="button" title="快捷键帮助（?）">
+              <kbd>?</kbd> 快捷键
+            </button>
+          </div>
+
+          <div class="action-right">
+            <select id="quickQuality" class="select-input" title="快捷下载画质">
+              <option value="best">最高画质 (MP4)</option>
+              <option value="1080">1080P 全高清</option>
+              <option value="720">720P 高清</option>
+              <option value="480">480P 清晰</option>
+              <option value="audio_mp3">仅音频 (MP3)</option>
+              <option value="audio_m4a">仅音频 (M4A)</option>
+            </select>
+            <button id="btnParse" class="btn btn-secondary" type="button">
+              <span class="btn-label">解析选画质</span>
+            </button>
+            <button id="btnQuickDownload" class="btn btn-primary" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>
+              <span>立即下载</span>
+            </button>
+          </div>
+        </div>
+
+        <p class="kbd-hints" aria-hidden="true">
+          <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 快速下载 · <kbd>Ctrl</kbd>+<kbd>P</kbd> 解析 · <kbd>Ctrl</kbd>+<kbd>F</kbd> 搜索 · <kbd>Ctrl</kbd>+<kbd>U</kbd> 聚焦输入框 · <kbd>Esc</kbd> 关闭面板
+        </p>
+      </section>
+
+      <!-- 解析预览卡片 -->
+      <section id="videoPreviewCard" class="card preview-card hidden">
+        <div class="preview-layout">
+          <div class="thumb-wrap">
+            <img id="previewThumb" src="" alt="视频封面" />
+            <span id="previewDuration" class="duration-chip">--:--</span>
+          </div>
+          <div class="preview-info">
+            <div class="preview-meta-top">
+              <span id="previewPlatform" class="badge"></span>
+              <span id="previewUploader" class="uploader-name"></span>
+            </div>
+            <h2 id="previewTitle" class="preview-title"></h2>
+            <p class="quality-heading">选择下载格式 / 画质：</p>
+            <div id="qualityChips" class="quality-chips"></div>
+            <div class="preview-actions">
+              <button id="btnStartParsedDownload" class="btn btn-primary" type="button">
+                开始下载所选格式
+              </button>
+              <button id="btnClosePreview" class="btn btn-ghost" type="button">收起</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 任务与历史列表 -->
+      <section class="card tasks-card">
+        <div class="section-header">
+          <div class="section-title-group">
+            <h2>下载任务与历史</h2>
+            <span id="taskCountBadge" class="count-pill">0</span>
+          </div>
+          <div class="section-actions">
+            <button id="btnClearFinished" class="btn btn-ghost btn-sm" type="button">清理已完成</button>
+          </div>
+        </div>
+
+        <!-- 历史记录搜索与筛选 -->
+        <div class="task-filters">
+          <input
+            id="taskSearch"
+            class="text-input task-search"
+            type="search"
+            placeholder="搜索标题 / 作者 / 文件名 / 链接"
+            aria-label="搜索任务"
+          />
+          <select id="taskStatusFilter" class="select-input" aria-label="按状态筛选">
+            <option value="all">全部状态</option>
+            <option value="active">进行中</option>
+            <option value="paused">已暂停</option>
+            <option value="completed">已完成</option>
+            <option value="failed">失败</option>
+            <option value="cancelled">已取消</option>
+          </select>
+        </div>
+
+        <div id="taskList" class="task-list">
+          <div class="empty-state">
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            </div>
+            <p>还没有下载任务</p>
+            <span>在上方粘贴 B站 或 抖音 链接即可开始下载</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 快捷键帮助弹窗 -->
+  <div id="shortcutModal" class="modal-mask hidden" role="dialog" aria-modal="true" aria-labelledby="shortcutModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="shortcutModalTitle">键盘快捷键</h3>
+        <button id="btnCloseShortcuts" class="btn btn-ghost btn-sm" type="button">关闭</button>
+      </div>
+      <table class="shortcut-table">
+        <tbody>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Enter</kbd></td><td>立即下载输入框中的链接</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>P</kbd></td><td>解析链接并选择画质</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>U</kbd></td><td>聚焦链接输入框</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>F</kbd></td><td>聚焦任务搜索框</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>关闭预览 / 设置 / 弹窗</td></tr>
+          <tr><td><kbd>?</kbd></td><td>打开本快捷键帮助</td></tr>
+        </tbody>
+      </table>
+      <p class="helper-text">提示：快捷键在输入框内输入文字时依然生效（<kbd>?</kbd> 除外，需在非输入区域按下）。</p>
+    </div>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
