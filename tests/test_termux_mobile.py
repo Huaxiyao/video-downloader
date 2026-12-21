@@ -217,3 +217,58 @@ class TestTermuxShellScriptsSyntax:
             check=False,
         )
         assert proc.returncode == 0, proc.stderr
+
+
+class TestAndroidApkHooks:
+    def test_find_ffmpeg_respects_vd_ffmpeg_path_env(self, monkeypatch, tmp_path):
+        fake_ff = tmp_path / "libffmpeg.so"
+        fake_ff.write_bytes(b"elf")
+        monkeypatch.setenv("VD_FFMPEG_PATH", str(fake_ff))
+        assert downloader.find_ffmpeg_location() == str(fake_ff)
+
+    def test_is_android_app_flag_in_public_settings(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("VD_ANDROID_APP", "1")
+        assert downloader.is_android_app() is True
+        data = downloader.AppSettings().to_public_dict(tmp_path / "missing.txt")
+        assert data["is_android_app"] is True
+
+    def test_download_complete_hook_called_and_isolated(self, isolated_manager):
+        completed_paths = []
+        downloader.set_on_download_complete_hook(lambda p: completed_paths.append(p))
+        try:
+            FAKE.mode = "instant"
+            task = isolated_manager.create_download_task(
+                "https://www.bilibili.com/video/BV1apk000001"
+            )
+            finished = wait_for_status(isolated_manager, task.id, "completed")
+            assert completed_paths == [finished.output_path]
+        finally:
+            downloader.set_on_download_complete_hook(None)
+
+    def test_reveal_file_hook_called_for_android_apk(self, tmp_path):
+        target = tmp_path / "video.mp4"
+        target.write_bytes(b"mp4")
+        revealed = []
+        server_mod.set_reveal_file_hook(lambda p: revealed.append(p))
+        try:
+            server_mod.reveal_in_explorer(str(target))
+            assert revealed == [str(target)]
+            with pytest.raises(RuntimeError) as exc_info:
+                server_mod.reveal_in_explorer(str(tmp_path / "missing.mp4"))
+            assert getattr(exc_info.value, "code", "") == "ERR_REVEAL_FAILED"
+        finally:
+            server_mod.set_reveal_file_hook(None)
+
+    def test_android_entry_python_syntax_valid(self):
+        entry_path = (
+            Path(__file__).resolve().parent.parent
+            / "android"
+            / "app"
+            / "src"
+            / "main"
+            / "python"
+            / "android_entry.py"
+        )
+        assert entry_path.is_file()
+        compile(entry_path.read_text(encoding="utf-8"), str(entry_path), "exec")
+

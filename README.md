@@ -27,7 +27,14 @@
 4. 下载文件默认保存在 `downloads/` 目录，可在页面右上角「设置 / Cookie」中修改保存文件夹。
 5. 任务列表可用搜索框与状态下拉筛选历史记录；「清理已完成」一键移除已结束任务的记录。
 
-### 安卓手机本地运行（Termux，无需电脑和服务器）
+### 安卓手机独立 APK（直接安装，无需 Termux）
+
+1. 在手机浏览器打开仓库的 **GitHub Releases** 页面（`https://github.com/Huaxiyao/video-downloader/releases`），下载最新构建的 `video-downloader-arm64.apk` 并安装（支持 Android 9.0+ / 64 位设备）。
+2. APK 内置 `Python 3.12` + `yt-dlp` + `ffmpeg`，打开即可直接粘贴链接下载；也支持在 **B站 / 抖音 App** 里点 **「分享 → 更多 → 视频下载器」** 直达。
+3. 视频下载完成后会自动同步到手机相册（`Movies/VideoDownloader`），音频同步到 `Music/VideoDownloader`。
+4. 如需升级内置 `yt-dlp`，在 GitHub 仓库的 **Actions → Build Android APK → Run workflow** 点击重新打包即可获得最新版 APK。
+
+### 安卓手机本地运行（Termux，免装 APK / 随时热更新）
 
 1. **安装 Termux**：请从 [F-Droid](https://f-droid.org/packages/com.termux/) 或 [Termux GitHub Releases](https://github.com/termux/termux-app/releases) 下载最新版（不要使用 Google Play 旧版本）。
 2. **一键安装**：打开 Termux，粘贴以下任一命令回车执行（弹出存储权限时点「允许」）：
@@ -57,7 +64,7 @@ pip install pytest pytest-cov
 python -m pytest tests/
 ```
 
-测试全部使用 Mock 替身（`tests/fakes.py` 中的 `FakeYoutubeDL`）替代 yt-dlp，不访问真实外网、不写入真实下载数据。覆盖：非法输入边界、网络超时回退、重试与错误码翻译、并发队列上限、任务取消/暂停竞态、断点续传清理、文件持久化恢复、图片代理 SSRF 防护、SSE 推送与轮询状态一致性、批量并发压力、原始 socket 边界、HTTP `Range` 分片播放/续传、Termux 安卓环境适配以及全部 HTTP API 错误码。
+测试全部使用 Mock 替身（`tests/fakes.py` 中的 `FakeYoutubeDL`）替代 yt-dlp，不访问真实外网、不写入真实下载数据。覆盖：非法输入边界、网络超时回退、重试与错误码翻译、并发队列上限、任务取消/暂停竞态、断点续传清理、文件持久化恢复、图片代理 SSRF 防护、SSE 推送与轮询状态一致性、批量并发压力、原始 socket 边界、HTTP `Range` 分片播放/续传、Termux / Android APK 环境适配以及全部 HTTP API 错误码。
 
 运行覆盖率报告：
 
@@ -72,16 +79,18 @@ python -m pytest tests/ --cov=downloader --cov=server --cov-report=term-missing
 ## Cookie 小贴士
 
 - **B站 1080P/4K**：B站未登录最高通常只提供 480P/720P，配置 B站 Cookie 后可解锁 1080P / 高码率 / 4K（取决于账号权限）。
-- **抖音防风控**：抖音网页端常要求有效 Cookie；在 Windows 下若「读取浏览器」提示 Cookie 数据库被占用，或在安卓手机 Termux 上使用，建议改用「粘贴 Cookie 文本」或导入 `cookies.txt` 方式。
+- **抖音防风控**：抖音网页端常要求有效 Cookie；在 Windows 下若「读取浏览器」提示 Cookie 数据库被占用，或在安卓手机（APK / Termux）上使用，建议改用「粘贴 Cookie 文本」或导入 `cookies.txt` 方式。
 
 ## 目录结构
 
 ```
 video-downloader/
-├── downloader.py        # 核心引擎：链接提取、yt-dlp 调用、任务队列（取消/暂停/重试状态机）、Termux 适配、持久化
+├── downloader.py        # 核心引擎：链接提取、yt-dlp 调用、任务队列（取消/暂停/重试状态机）、移动端适配、持久化
 ├── server.py            # 本地 Web 服务（标准库 ThreadingHTTPServer + SSE 实时推送 + Range 续传，零额外依赖）
 ├── static/              # 前端页面（index.html / app.js / styles.css / manifest.webmanifest / icon.svg）
+├── android/             # 独立 Android APK 工程（Kotlin + WebView + Chaquopy 内置 Python/yt-dlp + arm64 ffmpeg）
 ├── termux/              # 安卓 Termux 一键安装、后台控制（vd）与「分享 → Termux」直达脚本
+├── .github/workflows/   # GitHub Actions 云端自动构建 Android APK 并发布到 Releases
 ├── tests/               # pytest 自动化测试（9 个测试模块，Mock yt-dlp 零外网依赖）
 ├── data/                # 运行时生成的设置与历史记录（settings.json / history.json）
 ├── downloads/           # 电脑端默认下载保存目录

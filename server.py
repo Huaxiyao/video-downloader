@@ -25,7 +25,7 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
 
 from downloader import (
     BASE_DIR,
@@ -37,7 +37,7 @@ from downloader import (
 )
 
 
-STATIC_DIR = BASE_DIR / "static"
+STATIC_DIR = Path(os.environ["VD_STATIC_DIR"]) if os.environ.get("VD_STATIC_DIR") else BASE_DIR / "static"
 manager = DownloadManager()
 
 # 请求体大小上限（防止超大请求占满内存）
@@ -265,11 +265,24 @@ def _parse_byte_range(range_header: str, file_size: int) -> tuple[int, int] | No
     return start, end
 
 
+_reveal_file_hook: Optional[Callable[[str], None]] = None
+
+
+def set_reveal_file_hook(hook: Optional[Callable[[str], None]]) -> None:
+    """注册文件打开回调（供 Android APK 通过系统 FileProvider 打开或分享文件）。"""
+    global _reveal_file_hook
+    _reveal_file_hook = hook
+
+
 def reveal_in_explorer(path_str: str) -> None:
     """在系统文件管理器中打开目录或定位选中文件；失败抛出可读的 RuntimeError。"""
     target = os.path.normpath(path_str)
     try:
-        if sys.platform == "win32":
+        if _reveal_file_hook is not None:
+            if not os.path.exists(target):
+                raise OSError(f"路径不存在：{target}")
+            _reveal_file_hook(target)
+        elif sys.platform == "win32":
             if os.path.isfile(target):
                 subprocess.Popen(["explorer", "/select,", target])
             elif os.path.isdir(target):

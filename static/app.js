@@ -281,15 +281,17 @@ function applySettingsToUI(settings) {
     ffEl.className = "pill pill-warn";
   }
 
-  // 安卓 Termux 模式自适应：隐藏桌面专属按钮，显示手机快捷存储目录
+  // 安卓移动端（Termux / 独立 APK）模式自适应：隐藏桌面专属按钮
   const isTermux = Boolean(settings.is_termux);
-  $("btnPickFolder")?.classList.toggle("hidden", isTermux);
-  $("btnOpenDirTop")?.classList.toggle("hidden", isTermux);
-  $("btnShowShortcuts")?.classList.toggle("hidden", isTermux);
+  const isAndroidApp = Boolean(settings.is_android_app);
+  const isMobileHost = isTermux || isAndroidApp;
+  $("btnPickFolder")?.classList.toggle("hidden", isMobileHost);
+  $("btnOpenDirTop")?.classList.toggle("hidden", isMobileHost);
+  $("btnShowShortcuts")?.classList.toggle("hidden", isMobileHost);
   $("termuxDirPresets")?.classList.toggle("hidden", !isTermux);
   const browserTab = document.querySelector('#cookieModeTabs .seg-btn[data-mode="browser"]');
   if (browserTab) {
-    browserTab.classList.toggle("hidden", isTermux);
+    browserTab.classList.toggle("hidden", isMobileHost);
   }
 }
 
@@ -549,7 +551,7 @@ function taskSignature(t) {
     t.quality_label || t.quality,
     t.uploader || "",
     t.duration_text || "",
-    state.settings?.is_termux ? 1 : 0,
+    state.settings?.is_termux || state.settings?.is_android_app ? 1 : 0,
   ].join("|");
 }
 
@@ -610,10 +612,10 @@ function buildTaskHtml(t) {
       <button class="btn btn-danger-ghost btn-sm" data-action="cancel" data-id="${t.id}">取消</button>
     `;
   } else if (t.status === "completed") {
-    const isTermux = Boolean(state.settings?.is_termux);
+    const isMobileHost = Boolean(state.settings?.is_termux || state.settings?.is_android_app);
     const fileUrl = `/api/file/${encodeURIComponent(t.id)}`;
     const fileActions = t.file_exists
-      ? isTermux
+      ? isMobileHost
         ? `<a class="btn btn-primary-soft btn-sm" href="${fileUrl}?inline=1" target="_blank" rel="noopener">在线播放</a>
            <a class="btn btn-secondary btn-sm" href="${fileUrl}" download>保存到手机</a>
            <button class="btn btn-ghost btn-sm" data-action="reveal" data-id="${t.id}">系统打开</button>`

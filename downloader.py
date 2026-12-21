@@ -30,8 +30,12 @@ import yt_dlp
 
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-DEFAULT_DOWNLOAD_DIR = BASE_DIR / "downloads"
+DATA_DIR = Path(os.environ["VD_DATA_DIR"]) if os.environ.get("VD_DATA_DIR") else BASE_DIR / "data"
+DEFAULT_DOWNLOAD_DIR = (
+    Path(os.environ["VD_DOWNLOAD_DIR"])
+    if os.environ.get("VD_DOWNLOAD_DIR")
+    else BASE_DIR / "downloads"
+)
 SETTINGS_FILE = DATA_DIR / "settings.json"
 HISTORY_FILE = DATA_DIR / "history.json"
 COOKIES_TXT_FILE = DATA_DIR / "cookies.txt"
@@ -120,8 +124,20 @@ class DownloadDirError(ValueError):
     code = ERR_DOWNLOAD_DIR
 
 
+_on_download_complete_hook: Optional[Callable[[str], None]] = None
+
+
+def set_on_download_complete_hook(hook: Optional[Callable[[str], None]]) -> None:
+    """注册下载完成回调（供 Android APK 自动导入系统相册 / MediaStore 使用）。"""
+    global _on_download_complete_hook
+    _on_download_complete_hook = hook
+
+
 def find_ffmpeg_location() -> Optional[str]:
-    """定位本机 ffmpeg 可执行文件路径。"""
+    """定位本机 ffmpeg 可执行文件路径（支持通过 VD_FFMPEG_PATH 显式指定）。"""
+    env_ff = os.environ.get("VD_FFMPEG_PATH", "").strip()
+    if env_ff and os.path.isfile(env_ff):
+        return env_ff
     found = shutil.which("ffmpeg")
     if found:
         return found
@@ -134,6 +150,11 @@ def find_ffmpeg_location() -> Optional[str]:
         if os.path.isfile(path):
             return path
     return None
+
+
+def is_android_app() -> bool:
+    """判断当前是否运行在独立打包的 Android APK（Chaquopy）环境中。"""
+    return os.environ.get("VD_ANDROID_APP") == "1"
 
 
 def is_termux() -> bool:
@@ -582,6 +603,7 @@ class AppSettings:
         data["ffmpeg_found"] = bool(find_ffmpeg_location())
         termux = is_termux()
         data["is_termux"] = termux
+        data["is_android_app"] = is_android_app()
         data["termux_storage_ready"] = bool(
             termux and (Path.home() / "storage" / "shared").is_dir()
         )
@@ -1178,6 +1200,11 @@ class DownloadManager:
                     completed_output = task.output_path
             if completed_output:
                 scan_media_file_if_termux(completed_output)
+                if _on_download_complete_hook is not None:
+                    try:
+                        _on_download_complete_hook(completed_output)
+                    except Exception as exc:
+                        print(f"[警告] 下载完成回调执行失败：{exc}", file=sys.stderr)
         except DownloadCancelled:
             # 暂停请求：保留 .part 断点供继续下载；取消请求：清理临时文件
             with self._lock:

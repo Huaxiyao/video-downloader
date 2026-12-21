@@ -1,0 +1,13 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+# 构建时从仓库根目录自动同步的后端与前端副本（避免重复提交）
+app/src/main/python/downloader.py
+app/src/main/python/server.py
+app/src/main/assets/static/
+# CI 构建时自动拉取的预编译二进制
+app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+app/src/main/jniLibs/arm64-v8a/libc++_shared.so
