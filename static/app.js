@@ -280,6 +280,17 @@ function applySettingsToUI(settings) {
     ffEl.textContent = "未检测到 ffmpeg（仅支持单流下载）";
     ffEl.className = "pill pill-warn";
   }
+
+  // 安卓 Termux 模式自适应：隐藏桌面专属按钮，显示手机快捷存储目录
+  const isTermux = Boolean(settings.is_termux);
+  $("btnPickFolder")?.classList.toggle("hidden", isTermux);
+  $("btnOpenDirTop")?.classList.toggle("hidden", isTermux);
+  $("btnShowShortcuts")?.classList.toggle("hidden", isTermux);
+  $("termuxDirPresets")?.classList.toggle("hidden", !isTermux);
+  const browserTab = document.querySelector('#cookieModeTabs .seg-btn[data-mode="browser"]');
+  if (browserTab) {
+    browserTab.classList.toggle("hidden", isTermux);
+  }
 }
 
 async function loadSettings() {
@@ -538,6 +549,7 @@ function taskSignature(t) {
     t.quality_label || t.quality,
     t.uploader || "",
     t.duration_text || "",
+    state.settings?.is_termux ? 1 : 0,
   ].join("|");
 }
 
@@ -598,13 +610,18 @@ function buildTaskHtml(t) {
       <button class="btn btn-danger-ghost btn-sm" data-action="cancel" data-id="${t.id}">取消</button>
     `;
   } else if (t.status === "completed") {
+    const isTermux = Boolean(state.settings?.is_termux);
+    const fileUrl = `/api/file/${encodeURIComponent(t.id)}`;
+    const fileActions = t.file_exists
+      ? isTermux
+        ? `<a class="btn btn-primary-soft btn-sm" href="${fileUrl}?inline=1" target="_blank" rel="noopener">在线播放</a>
+           <a class="btn btn-secondary btn-sm" href="${fileUrl}" download>保存到手机</a>
+           <button class="btn btn-ghost btn-sm" data-action="reveal" data-id="${t.id}">系统打开</button>`
+        : `<button class="btn btn-primary-soft btn-sm" data-action="reveal" data-id="${t.id}">打开文件夹</button>
+           <a class="btn btn-secondary btn-sm" href="${fileUrl}" download>浏览器保存</a>`
+      : `<span class="helper-inline">本地文件已移动</span>`;
     actionsHtml = `
-      ${
-        t.file_exists
-          ? `<button class="btn btn-primary-soft btn-sm" data-action="reveal" data-id="${t.id}">打开文件夹</button>
-             <a class="btn btn-secondary btn-sm" href="/api/file/${encodeURIComponent(t.id)}" download>浏览器保存</a>`
-          : `<span class="helper-inline">本地文件已移动</span>`
-      }
+      ${fileActions}
       <button class="btn btn-ghost btn-sm" data-action="retry" data-id="${t.id}">重新下载</button>
       <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${t.id}">删除记录</button>
     `;
@@ -937,6 +954,15 @@ function bindEvents() {
     saveSettings({ download_dir: dir });
   });
 
+  document.querySelectorAll("#termuxDirPresets [data-dir-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const preset = btn.dataset.dirPreset;
+      if (!preset) return;
+      $("inputDownloadDir").value = preset;
+      saveSettings({ download_dir: preset });
+    });
+  });
+
   document.querySelectorAll("#cookieModeTabs .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => setCookieModeTab(btn.dataset.mode));
   });
@@ -981,7 +1007,13 @@ function bindEvents() {
       quickExtractPreview(text);
       showToast("已粘贴剪贴板内容", "success");
     } catch {
-      showToast("浏览器限制了自动读取剪贴板，请直接按 Ctrl+V 粘贴", "error");
+      const isTouch = navigator.maxTouchPoints > 0;
+      showToast(
+        isTouch
+          ? "浏览器限制了自动读取剪贴板，请长按输入框点击「粘贴」"
+          : "浏览器限制了自动读取剪贴板，请直接按 Ctrl+V 粘贴",
+        "error"
+      );
       $("urlInput").focus();
     }
   });
@@ -1143,6 +1175,32 @@ function bindEvents() {
   });
 }
 
+// ---------- URL 参数预填（配合安卓 分享 → Termux 直达） ----------
+
+async function handleQueryParams() {
+  const params = new URLSearchParams(window.location.search);
+  const shared = (params.get("text") || params.get("url") || "").trim();
+  if (!shared) return;
+  const auto = (params.get("auto") || "").trim().toLowerCase();
+
+  // 立即清理 URL 参数，避免刷新页面时重复触发
+  window.history.replaceState({}, "", window.location.pathname);
+
+  $("urlInput").value = shared;
+  quickExtractPreview(shared);
+
+  if (auto === "download" || auto === "1") {
+    const sel = $("quickQuality");
+    const quality = sel.value;
+    const qualityLabel = sel.options[sel.selectedIndex]?.textContent || quality;
+    await submitDownload({ text: shared, quality, qualityLabel });
+  } else if (auto === "parse") {
+    await handleParse();
+  } else {
+    showToast("已接收分享链接，点击「立即下载」或「解析选画质」", "success");
+  }
+}
+
 // ---------- 初始化 ----------
 
 async function init() {
@@ -1151,6 +1209,7 @@ async function init() {
   await loadSettings();
   await refreshTasks();
   connectSSE();
+  await handleQueryParams();
 }
 
 init();

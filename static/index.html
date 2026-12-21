@@ -2,8 +2,13 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1020" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
   <title>B站 & 抖音视频下载器</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -58,9 +63,14 @@
       <div class="setting-group">
         <label class="setting-label" for="inputDownloadDir">视频保存目录</label>
         <div class="dir-row">
-          <input id="inputDownloadDir" type="text" class="text-input" placeholder="例如：D:\Videos" />
+          <input id="inputDownloadDir" type="text" class="text-input" placeholder="例如：D:\Videos 或 ~/storage/movies/VideoDownloader" />
           <button id="btnPickFolder" class="btn btn-secondary">选择文件夹</button>
           <button id="btnSaveDir" class="btn btn-primary-soft">保存路径</button>
+        </div>
+        <div id="termuxDirPresets" class="termux-presets hidden">
+          <span class="helper-inline">手机常用目录：</span>
+          <button type="button" class="btn btn-ghost btn-sm" data-dir-preset="~/storage/movies/VideoDownloader">相册 (Movies)</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-dir-preset="~/storage/downloads/VideoDownloader">下载 (Download)</button>
         </div>
       </div>
 

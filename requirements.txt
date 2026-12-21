@@ -1,0 +1,5 @@
+# 核心运行时依赖（Web 服务基于 Python 标准库，无额外 Web 框架依赖）
+yt-dlp>=2025.1.1
+
+# 运行自动化测试所需（开发可选）：
+# pip install pytest pytest-cov

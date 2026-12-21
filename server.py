@@ -11,6 +11,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -32,6 +33,7 @@ from downloader import (
     detect_platform,
     extract_all_urls,
     extract_url_from_text,
+    is_termux,
 )
 
 
@@ -211,6 +213,58 @@ def pick_folder_dialog(initial_dir: str) -> str:
         return ""
 
 
+def open_browser_url(url: str) -> None:
+    """自动在默认浏览器打开地址：Termux 优先使用 termux-open-url 拉起安卓浏览器。"""
+    if is_termux():
+        opener = shutil.which("termux-open-url")
+        if opener:
+            try:
+                subprocess.Popen(
+                    [opener, url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except OSError:
+                pass
+    webbrowser.open(url)
+
+
+def _parse_byte_range(range_header: str, file_size: int) -> tuple[int, int] | None:
+    """解析单个 HTTP Range 请求头（bytes=start-end）。
+
+    无法识别多段 Range 时返回 None（回退整文件 200）；
+    语法错误或越界时抛出 ValueError（返回 416）。
+    """
+    header = (range_header or "").strip()
+    if not header.lower().startswith("bytes="):
+        return None
+    spec = header[6:].strip()
+    if "," in spec:
+        return None
+    if "-" not in spec:
+        raise ValueError("Invalid byte range")
+    if file_size <= 0:
+        raise ValueError("Empty file cannot satisfy range")
+    start_s, end_s = spec.split("-", 1)
+    start_s = start_s.strip()
+    end_s = end_s.strip()
+    if not start_s and not end_s:
+        raise ValueError("Empty byte range")
+    if not start_s:
+        suffix = int(end_s)
+        if suffix <= 0:
+            raise ValueError("Invalid suffix range")
+        start = max(0, file_size - suffix)
+        end = file_size - 1
+    else:
+        start = int(start_s)
+        end = file_size - 1 if not end_s else min(int(end_s), file_size - 1)
+        if start < 0 or start >= file_size or start > end:
+            raise ValueError("Byte range out of bounds")
+    return start, end
+
+
 def reveal_in_explorer(path_str: str) -> None:
     """在系统文件管理器中打开目录或定位选中文件；失败抛出可读的 RuntimeError。"""
     target = os.path.normpath(path_str)
@@ -224,6 +278,13 @@ def reveal_in_explorer(path_str: str) -> None:
                 raise OSError(f"路径不存在：{target}")
         elif sys.platform == "darwin":
             subprocess.Popen(["open", "-R", target] if os.path.isfile(target) else ["open", target])
+        elif is_termux():
+            if not os.path.exists(target):
+                raise OSError(f"路径不存在：{target}")
+            opener = shutil.which("termux-open")
+            if not opener:
+                raise OSError("未检测到 termux-open，请直接点击「保存到手机」或前往相册/文件管理查看")
+            subprocess.Popen([opener, target])
         else:
             folder = os.path.dirname(target) if os.path.isfile(target) else target
             subprocess.Popen(["xdg-open", folder])
@@ -296,9 +357,15 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND, "File not found")
             return
         mime, _ = mimetypes.guess_type(str(target))
+        if target.suffix == ".webmanifest":
+            mime = "application/manifest+json"
         if not mime:
             mime = "application/octet-stream"
-        if mime.startswith("text/") or mime in ("application/javascript", "application/json"):
+        if mime.startswith("text/") or mime in (
+            "application/javascript",
+            "application/json",
+            "application/manifest+json",
+        ):
             mime = f"{mime}; charset=utf-8"
 
         self.send_response(HTTPStatus.OK)
@@ -330,7 +397,7 @@ class AppRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _serve_downloaded_file(self, task_id: str) -> None:
+    def _serve_downloaded_file(self, task_id: str, inline: bool = False) -> None:
         task = manager.get_task(task_id)
         if not task or not task.output_path or not os.path.isfile(task.output_path):
             self.send_error(HTTPStatus.NOT_FOUND, "Downloaded file not found")
@@ -340,22 +407,50 @@ class AppRequestHandler(BaseHTTPRequestHandler):
         file_size = file_path.stat().st_size
         mime, _ = mimetypes.guess_type(str(file_path))
         encoded_name = urllib.parse.quote(file_path.name)
+        disposition = "inline" if inline else "attachment"
 
-        self.send_response(HTTPStatus.OK)
+        range_header = self.headers.get("Range")
+        start = 0
+        end = file_size - 1
+        status = HTTPStatus.OK
+        if range_header:
+            try:
+                parsed_range = _parse_byte_range(range_header, file_size)
+            except ValueError:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if parsed_range is not None:
+                start, end = parsed_range
+                status = HTTPStatus.PARTIAL_CONTENT
+
+        content_length = max(0, end - start + 1) if file_size > 0 else 0
+        self.send_response(status)
         self.send_header("Content-Type", mime or "application/octet-stream")
-        self.send_header("Content-Length", str(file_size))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(content_length))
+        if status == HTTPStatus.PARTIAL_CONTENT:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
         self.send_header(
             "Content-Disposition",
-            f"attachment; filename*=UTF-8''{encoded_name}",
+            f"{disposition}; filename*=UTF-8''{encoded_name}",
         )
         self.end_headers()
+        if content_length == 0:
+            return
         try:
             with file_path.open("rb") as fh:
-                while True:
-                    chunk = fh.read(64 * 1024)
+                if start > 0:
+                    fh.seek(start)
+                remaining = content_length
+                while remaining > 0:
+                    chunk = fh.read(min(64 * 1024, remaining))
                     if not chunk:
                         break
                     self.wfile.write(chunk)
+                    remaining -= len(chunk)
         except (ConnectionError, BrokenPipeError):
             # 客户端中途断开：响应不完整，连接状态不可信，必须关闭而非复用
             self.close_connection = True
@@ -442,7 +537,8 @@ class AppRequestHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/file/"):
             task_id = path[len("/api/file/") :].strip("/")
-            self._serve_downloaded_file(task_id)
+            inline = (query.get("inline") or [""])[0] in ("1", "true")
+            self._serve_downloaded_file(task_id, inline=inline)
             return
 
         self._serve_static(path)
@@ -626,7 +722,7 @@ def main() -> None:
     print("=" * 56)
 
     if not args.no_browser:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.6, lambda: open_browser_url(url)).start()
 
     try:
         server.serve_forever()

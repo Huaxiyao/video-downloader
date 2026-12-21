@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -133,6 +134,44 @@ def find_ffmpeg_location() -> Optional[str]:
         if os.path.isfile(path):
             return path
     return None
+
+
+def is_termux() -> bool:
+    """判断当前是否运行在安卓 Termux 环境中。"""
+    if os.environ.get("TERMUX_VERSION"):
+        return True
+    if "com.termux" in os.environ.get("PREFIX", ""):
+        return True
+    return os.path.isdir("/data/data/com.termux/files/usr")
+
+
+def detect_default_download_dir() -> Path:
+    """返回默认下载目录：Termux 已授权共享存储时优先使用系统相册/下载目录。"""
+    if is_termux():
+        storage_root = Path.home() / "storage"
+        for sub in ("movies", "downloads"):
+            candidate = storage_root / sub
+            if candidate.is_dir():
+                return candidate / "VideoDownloader"
+    return DEFAULT_DOWNLOAD_DIR
+
+
+def scan_media_file_if_termux(path_str: str) -> bool:
+    """在 Termux 环境下调用 termux-media-scan 通知安卓系统相册索引新文件（静默可选）。"""
+    if not is_termux() or not path_str or not os.path.isfile(path_str):
+        return False
+    scanner = shutil.which("termux-media-scan")
+    if not scanner:
+        return False
+    try:
+        subprocess.Popen(
+            [scanner, path_str],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True
+    except OSError:
+        return False
 
 
 def detect_platform(url: str) -> str:
@@ -541,6 +580,11 @@ class AppSettings:
         except OSError:
             data["has_cookies_file"] = False
         data["ffmpeg_found"] = bool(find_ffmpeg_location())
+        termux = is_termux()
+        data["is_termux"] = termux
+        data["termux_storage_ready"] = bool(
+            termux and (Path.home() / "storage" / "shared").is_dir()
+        )
         return data
 
 
@@ -650,12 +694,12 @@ class DownloadManager:
                 settings = AppSettings(**filtered)
                 # 确保下载目录合法
                 if not settings.download_dir:
-                    settings.download_dir = str(DEFAULT_DOWNLOAD_DIR)
+                    settings.download_dir = str(detect_default_download_dir())
                 return settings
             except Exception:
                 # 设置文件损坏：备份后使用默认设置，避免反复解析失败
                 self._backup_corrupt_file(self.settings_file)
-        return AppSettings()
+        return AppSettings(download_dir=str(detect_default_download_dir()))
 
     def save_settings(self, updates: dict[str, Any]) -> AppSettings:
         with self._lock:
@@ -1114,6 +1158,7 @@ class DownloadManager:
                                 task.total_bytes = size
                                 task.downloaded_bytes = size
 
+            completed_output = ""
             with self._lock:
                 # 极端竞态：下载刚完成时用户点了取消/暂停。
                 # 暂停且文件已完整落盘 → 直接标记完成，避免重下浪费；其余以用户操作为准
@@ -1130,6 +1175,9 @@ class DownloadManager:
                     task.speed = 0.0
                     task.eta = 0
                     task.finished_at = time.time()
+                    completed_output = task.output_path
+            if completed_output:
+                scan_media_file_if_termux(completed_output)
         except DownloadCancelled:
             # 暂停请求：保留 .part 断点供继续下载；取消请求：清理临时文件
             with self._lock:

@@ -132,6 +132,7 @@ class TestServerHelpers:
         import os as os_mod
 
         calls = []
+        monkeypatch.setattr(server_mod.sys, "platform", "win32")
         monkeypatch.setattr(server_mod.subprocess, "Popen", lambda cmd, **kw: calls.append(cmd))
         f = tmp_path / "a.mp4"
         f.write_bytes(b"x")

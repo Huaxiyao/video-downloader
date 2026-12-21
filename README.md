@@ -19,11 +19,36 @@
 
 ## 使用方法
 
+### 电脑端（Windows / macOS / Linux）
+
 1. 双击运行目录中的 `启动下载器.bat`（或在终端执行 `python server.py`）。
 2. 浏览器会自动打开本地页面（默认 `http://127.0.0.1:8765`，端口被占用时会自动顺延）。
 3. 粘贴单条视频链接 / 整段分享口令，或一次粘贴多条链接后使用「批量解析详情」勾选下载。
 4. 下载文件默认保存在 `downloads/` 目录，可在页面右上角「设置 / Cookie」中修改保存文件夹。
 5. 任务列表可用搜索框与状态下拉筛选历史记录；「清理已完成」一键移除已结束任务的记录。
+
+### 安卓手机本地运行（Termux，无需电脑和服务器）
+
+1. **安装 Termux**：请从 [F-Droid](https://f-droid.org/packages/com.termux/) 或 [Termux GitHub Releases](https://github.com/termux/termux-app/releases) 下载最新版（不要使用 Google Play 旧版本）。
+2. **一键安装**：打开 Termux，粘贴以下任一命令回车执行（弹出存储权限时点「允许」）：
+
+   ```bash
+   pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/Huaxiyao/video-downloader/main/termux/install.sh | bash
+   ```
+
+   如果已经手动克隆了仓库，也可以直接运行：
+
+   ```bash
+   bash termux/install.sh
+   ```
+
+3. **日常使用**：
+   - 在 Termux 里输入 `vd` 即可后台启动下载器（自动申请防休眠锁）并拉起手机浏览器。
+   - **分享直达**：在 **B站 / 抖音 App** 里看到想下载的视频，直接点 **「分享 → 更多 → Termux」**，会自动唤醒下载器并把链接填好（如需分享后直接自动开下，可在 `~/.bashrc` 加入 `export VD_SHARE_AUTO=download`）。
+   - **添加到主屏幕**：在手机 Chrome 打开页面后点菜单 → **「添加到主屏幕」**，即可像原生 App 一样打开。
+   - **保存位置**：授权存储后默认保存到 `手机存储 / Movies / VideoDownloader`（可在设置中一键切换为 `Download` 目录），也支持在网页内直接「在线播放」或「保存到手机」。
+   - **可选相册自动刷新**：安装 `Termux:API` App 并在 Termux 运行 `pkg install -y termux-api`，视频下载完成后会自动通知安卓系统相册立即显示。
+   - **常用命令**：`vd` 启动并打开网页 / `vd stop` 停止服务 / `vd status` 查看状态 / `vd update` 一键更新代码与 `yt-dlp` / `vd log` 查看日志。
 
 ## 运行测试
 
@@ -32,7 +57,7 @@ pip install pytest pytest-cov
 python -m pytest tests/
 ```
 
-测试共 **225 个用例**，全部使用 Mock 替身（`tests/fakes.py` 中的 `FakeYoutubeDL`）替代 yt-dlp，不访问真实外网、不写入真实下载数据。核心模块覆盖率 **downloader.py 99% / server.py 98%（合计 98%）**，覆盖：非法输入边界、网络超时回退、重试与错误码翻译、并发队列上限、任务取消/暂停竞态、断点续传清理、文件持久化恢复、图片代理 SSRF 防护、SSE 推送与轮询状态一致性、批量并发压力（20 任务并发 / 取消风暴 / 混合暂停取消）、原始 socket 边界（请求体排空 / 非法 Content-Length / 客户端 RST 断连）以及全部 HTTP API 错误码。
+测试全部使用 Mock 替身（`tests/fakes.py` 中的 `FakeYoutubeDL`）替代 yt-dlp，不访问真实外网、不写入真实下载数据。覆盖：非法输入边界、网络超时回退、重试与错误码翻译、并发队列上限、任务取消/暂停竞态、断点续传清理、文件持久化恢复、图片代理 SSRF 防护、SSE 推送与轮询状态一致性、批量并发压力、原始 socket 边界、HTTP `Range` 分片播放/续传、Termux 安卓环境适配以及全部 HTTP API 错误码。
 
 运行覆盖率报告：
 
@@ -47,18 +72,20 @@ python -m pytest tests/ --cov=downloader --cov=server --cov-report=term-missing
 ## Cookie 小贴士
 
 - **B站 1080P/4K**：B站未登录最高通常只提供 480P/720P，配置 B站 Cookie 后可解锁 1080P / 高码率 / 4K（取决于账号权限）。
-- **抖音防风控**：抖音网页端常要求有效 Cookie；在 Windows 下若「读取浏览器」提示 Cookie 数据库被占用，建议改用「粘贴 Cookie 文本」方式（浏览器打开抖音按 `F12` → `网络` → 复制请求头中的 `Cookie` 粘贴保存即可）。
+- **抖音防风控**：抖音网页端常要求有效 Cookie；在 Windows 下若「读取浏览器」提示 Cookie 数据库被占用，或在安卓手机 Termux 上使用，建议改用「粘贴 Cookie 文本」或导入 `cookies.txt` 方式。
 
 ## 目录结构
 
 ```
 video-downloader/
-├── downloader.py        # 核心引擎：链接提取、yt-dlp 调用、任务队列（取消/暂停/重试状态机）、持久化
-├── server.py            # 本地 Web 服务（标准库 ThreadingHTTPServer + SSE 实时推送，零额外依赖）
-├── static/              # 前端页面（index.html / app.js / styles.css）
-├── tests/               # pytest 自动化测试（8 个测试模块，225 用例，覆盖率 98%）
+├── downloader.py        # 核心引擎：链接提取、yt-dlp 调用、任务队列（取消/暂停/重试状态机）、Termux 适配、持久化
+├── server.py            # 本地 Web 服务（标准库 ThreadingHTTPServer + SSE 实时推送 + Range 续传，零额外依赖）
+├── static/              # 前端页面（index.html / app.js / styles.css / manifest.webmanifest / icon.svg）
+├── termux/              # 安卓 Termux 一键安装、后台控制（vd）与「分享 → Termux」直达脚本
+├── tests/               # pytest 自动化测试（9 个测试模块，Mock yt-dlp 零外网依赖）
 ├── data/                # 运行时生成的设置与历史记录（settings.json / history.json）
-├── downloads/           # 默认下载保存目录
+├── downloads/           # 电脑端默认下载保存目录
+├── requirements.txt     # Python 运行依赖清单
 ├── AUDIT_REPORT.md      # 工业级代码审计报告（问题清单与修复记录）
-└── 启动下载器.bat        # 双击启动（自动打开浏览器）
+└── 启动下载器.bat        # Windows 双击启动（自动打开浏览器）
 ```

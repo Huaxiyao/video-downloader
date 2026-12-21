@@ -1222,12 +1222,80 @@ kbd {
   color: var(--text);
 }
 
+/* Termux 手机存储快捷目录 */
+.termux-presets {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 @media (max-width: 720px) {
+  .app-shell {
+    padding: 16px 12px 48px;
+  }
+  .card {
+    padding: 16px;
+  }
+  .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .topbar-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
   .conn-pill {
     display: none;
   }
-  .kbd-hints {
+  .kbd-hints,
+  #btnShowShortcuts {
     display: none;
+  }
+  .action-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .action-left,
+  .action-right {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .action-left .btn,
+  .action-right .btn,
+  .action-right .select-input {
+    min-height: 42px;
+  }
+  .action-right .select-input {
+    flex: 1 1 100%;
+  }
+  .action-right .btn {
+    flex: 1 1 calc(50% - 6px);
+    justify-content: center;
+  }
+  .dir-row {
+    flex-wrap: wrap;
+  }
+  .dir-row .text-input {
+    flex: 1 1 100%;
+  }
+  .segmented {
+    flex-wrap: wrap;
+  }
+  .task-filters {
+    flex-direction: column;
+  }
+  .task-status-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .task-actions {
+    width: 100%;
+    flex-wrap: wrap;
   }
   .progress-row {
     flex-direction: column;
@@ -1235,5 +1303,13 @@ kbd {
   }
   .spark-wrap {
     justify-content: flex-end;
+  }
+  .toast-container {
+    left: 12px;
+    right: 12px;
+    bottom: 14px;
+  }
+  .toast {
+    max-width: none;
   }
 }
