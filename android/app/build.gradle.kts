@@ -29,7 +29,12 @@ tasks.named("preBuild") {
 }
 
 tasks.configureEach {
-    if (name.contains("Python", ignoreCase = true) || name.contains("Assets", ignoreCase = true)) {
+    if (
+        name != "syncBackendSources" &&
+        name != "syncPythonBackend" &&
+        name != "syncStaticAssets" &&
+        (name.contains("Python", ignoreCase = true) || name.contains("Assets", ignoreCase = true))
+    ) {
         dependsOn(syncBackendSources)
     }
 }
