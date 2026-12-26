@@ -1,6 +1,31 @@
-# B站 & 抖音视频下载器（本地网页版）
+# B站 & 抖音视频下载器（本地网页版 & Android APK）
 
-基于 `Python` + `yt-dlp` + `ffmpeg` 构建的轻量级本地视频下载工具，**零额外第三方 Web 依赖**，双击即可在浏览器中使用。
+<p align="center">
+  <a href="https://github.com/Huaxiyao/video-downloader/actions/workflows/test.yml">
+    <img src="https://github.com/Huaxiyao/video-downloader/actions/workflows/test.yml/badge.svg" alt="Tests" />
+  </a>
+  <a href="https://github.com/Huaxiyao/video-downloader/actions/workflows/build-apk.yml">
+    <img src="https://github.com/Huaxiyao/video-downloader/actions/workflows/build-apk.yml/badge.svg" alt="Build APK" />
+  </a>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python" />
+  <img src="https://img.shields.io/badge/Android-APK_9.0%2B-3DDC84?logo=android&logoColor=white" alt="Android APK" />
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-orange" alt="License: MIT" />
+  </a>
+</p>
+
+基于 `Python` + `yt-dlp` + `ffmpeg` 构建的轻量级跨端本地视频下载工具（桌面浏览器 / Android 独立 APK / Termux），**零额外第三方 Web 依赖**，双击即可在浏览器中使用。
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    CLIENT["Web UI / Android WebView (static/)"] -->|"REST & Range"| SRV["ThreadingHTTPServer (server.py)"]
+    SRV -->|"SSE Real-time Progress"| CLIENT
+    SRV --> MGR["Task Queue & State Machine (downloader.py)"]
+    MGR -->|"Pause / Resume (.part) / Retry"| CORE["yt-dlp + ffmpeg"]
+    MGR --> STORE["JSON Persistence (data/)"]
+```
 
 ## 功能亮点
 
@@ -99,3 +124,7 @@ video-downloader/
 ├── AUDIT_REPORT.md      # 工业级代码审计报告（问题清单与修复记录）
 └── 启动下载器.bat        # Windows 双击启动（自动打开浏览器）
 ```
+
+## 开源许可
+
+本项目采用 [MIT License](./LICENSE) 开源。仅限个人学习与合法用途，请遵守对应平台服务条款与版权规范。
