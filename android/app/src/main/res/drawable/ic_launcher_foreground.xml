@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 居中纯白圆角取景框 (x=27..81, y=29..79, rx=13) -->
+    <path
+        android:fillColor="#FAFAFA"
+        android:pathData="M40,29 H68 A13,13 0 0,1 81,42 V66 A13,13 0 0,1 68,79 H40 A13,13 0 0,1 27,66 V42 A13,13 0 0,1 40,29 Z" />
+    <!-- 右上角录制信号红点 (cx=71, cy=39, r=3.4) -->
+    <path
+        android:fillColor="#FF453A"
+        android:pathData="M71,35.6 A3.4,3.4 0 1,1 70.99,35.6 Z" />
+    <!-- 负空间几何下载箭头 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,41 V62 M44,53 L54,63.5 L64,53"
+        android:strokeWidth="5.8"
+        android:strokeColor="#141416"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M42,70 H66"
+        android:strokeWidth="5.2"
+        android:strokeColor="#141416"
+        android:strokeLineCap="round" />
+</vector>

@@ -142,13 +142,13 @@ body {
 .brand-logo {
   width: 44px;
   height: 44px;
-  border-radius: 13px;
-  background: #0f1525;
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 12px;
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.12);
   overflow: hidden;
   display: grid;
   place-items: center;
-  box-shadow: 0 8px 22px rgba(56, 189, 248, 0.22);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
   flex-shrink: 0;
 }
 
