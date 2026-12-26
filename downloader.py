@@ -371,6 +371,11 @@ def translate_error(error_text: str, platform: str) -> tuple[str, str]:
             ERR_COOKIES_LOCKED,
         )
     if "http error 412" in low:
+        if is_android_app():
+            return (
+                "B站触发 412 风控拦截，请点击「一键登录 B站」自动获取 Cookie 后重试。",
+                ERR_COOKIE_REQUIRED,
+            )
         return (
             "B站返回 412 风控拦截，建议在「Cookie 设置」中配置浏览器 Cookie 后再试。",
             ERR_COOKIE_REQUIRED,
@@ -388,17 +393,32 @@ def translate_error(error_text: str, platform: str) -> tuple[str, str]:
         or ("cookie" in low and "douyin" in low)
         or ("login" in low and platform == "douyin")
     ):
+        if is_android_app():
+            return (
+                "抖音触发了风控验证，请点击下方「一键验证抖音」，在内置页面通过验证后点「完成导入」即可（无需登录账号）。",
+                ERR_COOKIE_REQUIRED,
+            )
         return (
             "抖音触发了网页端风控验证，需要有效的浏览器 Cookie。"
             "请在上方「Cookie 设置」中选择浏览器读取，或在浏览器打开抖音后复制 Cookie 粘贴进来。",
             ERR_COOKIE_REQUIRED,
         )
     if "login" in low or "sign in" in low:
+        if is_android_app():
+            return (
+                "该内容需要登录后访问，请点击下方「一键登录 / 获取 Cookie」完成后重试。",
+                ERR_COOKIE_REQUIRED,
+            )
         return (
             "该内容需要登录后才能访问，请在「Cookie 设置」中配置对应平台的 Cookie。",
             ERR_COOKIE_REQUIRED,
         )
     if platform == "douyin" and ("unable to extract" in low or "failed" in low):
+        if is_android_app():
+            return (
+                "抖音解析失败（通常是风控 Cookie 过期、图文笔记非视频或触发验证码）。请先点「一键验证抖音」刷新 Cookie 后重试。",
+                ERR_COOKIE_REQUIRED,
+            )
         return (
             "抖音解析失败（常见原因：缺少 Cookie、图文笔记非视频或触发验证码）。"
             f"原始信息：{error_text}",

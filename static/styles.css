@@ -1231,6 +1231,49 @@ kbd {
   flex-wrap: wrap;
 }
 
+/* Android APK 一键获取 Cookie 卡片 */
+.android-cookie-card {
+  margin: 8px 0 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(91, 124, 250, 0.35);
+  background: rgba(91, 124, 250, 0.08);
+}
+
+.android-cookie-head strong {
+  display: block;
+  font-size: 13.5px;
+  margin-bottom: 4px;
+}
+
+.android-cookie-head .helper-text {
+  margin: 0 0 10px;
+}
+
+.android-cookie-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.android-cookie-actions .btn {
+  flex: 1 1 160px;
+  justify-content: space-between;
+}
+
+.mini-status {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.mini-status.ok {
+  background: rgba(16, 185, 129, 0.28);
+  color: #a7f3d0;
+}
+
 @media (max-width: 720px) {
   .app-shell {
     padding: 16px 12px 48px;

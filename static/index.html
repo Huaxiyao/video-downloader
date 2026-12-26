@@ -76,6 +76,27 @@
 
       <div class="setting-group">
         <label class="setting-label">Cookie 来源（解锁 B站 1080P/4K 高画质 &amp; 抖音防风控）</label>
+
+        <!-- Android APK 专属：内置一键验证/登录自动导入 Cookie -->
+        <div id="androidQuickCookieCard" class="android-cookie-card hidden">
+          <div class="android-cookie-head">
+            <strong>手机一键获取 Cookie（推荐，无需复制粘贴）</strong>
+            <p class="helper-text">
+              抖音通常打开内置网页完成加载（有滑块滑一下）即可，不一定要登录账号；B站登录后可解锁 1080P/4K 并避免 412 风控。
+            </p>
+          </div>
+          <div class="android-cookie-actions">
+            <button id="btnAndroidLoginDouyin" type="button" class="btn btn-primary">
+              <span>一键验证 / 登录抖音</span>
+              <span id="androidDouyinBadge" class="mini-status">未获取</span>
+            </button>
+            <button id="btnAndroidLoginBili" type="button" class="btn btn-secondary">
+              <span>一键登录 B站</span>
+              <span id="androidBiliBadge" class="mini-status">未获取</span>
+            </button>
+          </div>
+        </div>
+
         <div class="segmented" id="cookieModeTabs" role="tablist">
           <button type="button" class="seg-btn active" data-mode="none">不使用</button>
           <button type="button" class="seg-btn" data-mode="browser">读取浏览器</button>
@@ -108,7 +129,7 @@
 
         <!-- 模式 3：粘贴 Cookie 文本 -->
         <div class="cookie-pane hidden" data-pane="raw">
-          <p class="helper-text">
+          <p id="rawCookieDesktopTip" class="helper-text">
             推荐方式（无需关闭浏览器）：在浏览器打开 B站 或 抖音 并登录后，按 <code>F12</code> → <code>网络 (Network)</code> → 刷新页面点击任意请求 → 在右侧标头找到 <code>Cookie</code> 并复制其完整内容粘贴到下方。
           </p>
           <div class="raw-cookie-grid">

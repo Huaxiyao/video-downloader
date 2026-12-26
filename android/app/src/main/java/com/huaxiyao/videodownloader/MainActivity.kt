@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -27,6 +28,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.Executors
@@ -41,6 +43,33 @@ class MainActivity : AppCompatActivity() {
     private var pendingSharedText: String? = null
     private var baseServerUrl: String? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    private inner class AndroidWebBridge {
+        @JavascriptInterface
+        fun openCookieLogin(platform: String) {
+            val normalized = when (platform.lowercase()) {
+                CookieLoginActivity.PLATFORM_BILIBILI -> CookieLoginActivity.PLATFORM_BILIBILI
+                else -> CookieLoginActivity.PLATFORM_DOUYIN
+            }
+            runOnUiThread {
+                cookieLoginLauncher.launch(CookieLoginActivity.createIntent(this@MainActivity, normalized))
+            }
+        }
+    }
+
+    private val cookieLoginLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val data = result.data ?: return@registerForActivityResult
+        val platform = data.getStringExtra(CookieLoginActivity.EXTRA_PLATFORM) ?: return@registerForActivityResult
+        val cookie = data.getStringExtra(CookieLoginActivity.EXTRA_COOKIE) ?: return@registerForActivityResult
+        if (cookie.isBlank() || !::webView.isInitialized) return@registerForActivityResult
+
+        val js = "window.onAndroidCookieCaptured && " +
+            "window.onAndroidCookieCaptured(${JSONObject.quote(platform)}, ${JSONObject.quote(cookie)});"
+        webView.evaluateJavascript(js, null)
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -120,6 +149,7 @@ class MainActivity : AppCompatActivity() {
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0B1020"))
+            addJavascriptInterface(AndroidWebBridge(), "AndroidBridge")
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true

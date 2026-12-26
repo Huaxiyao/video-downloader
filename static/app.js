@@ -257,6 +257,41 @@ function setCookieModeTab(mode) {
   });
 }
 
+function hasAndroidCookieBridge() {
+  return Boolean(window.AndroidBridge && typeof window.AndroidBridge.openCookieLogin === "function");
+}
+
+function launchAndroidCookieLogin(platform) {
+  const target = platform === "bilibili" ? "bilibili" : "douyin";
+  if (hasAndroidCookieBridge()) {
+    window.AndroidBridge.openCookieLogin(target);
+    return true;
+  }
+  return false;
+}
+
+window.onAndroidCookieCaptured = async (platform, cookie) => {
+  const target = platform === "bilibili" ? "bilibili" : "douyin";
+  const payload = { cookie_mode: "raw" };
+  if (target === "bilibili") {
+    payload.raw_cookie_bilibili = cookie;
+  } else {
+    payload.raw_cookie_douyin = cookie;
+  }
+  try {
+    const data = await apiFetch("/api/settings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    applySettingsToUI(data.settings);
+    hideInlineAlert();
+    const label = target === "bilibili" ? "B站" : "抖音";
+    showToast(`已自动导入${label} Cookie，现在可以直接重试下载！`, "success");
+  } catch (err) {
+    showToast(`导入 Cookie 失败：${err.message}`, "error");
+  }
+};
+
 function applySettingsToUI(settings) {
   state.settings = settings;
   $("inputDownloadDir").value = settings.download_dir || "";
@@ -283,15 +318,34 @@ function applySettingsToUI(settings) {
 
   // 安卓移动端（Termux / 独立 APK）模式自适应：隐藏桌面专属按钮
   const isTermux = Boolean(settings.is_termux);
-  const isAndroidApp = Boolean(settings.is_android_app);
+  const isAndroidApp = Boolean(settings.is_android_app) || hasAndroidCookieBridge();
   const isMobileHost = isTermux || isAndroidApp;
   $("btnPickFolder")?.classList.toggle("hidden", isMobileHost);
   $("btnOpenDirTop")?.classList.toggle("hidden", isMobileHost);
   $("btnShowShortcuts")?.classList.toggle("hidden", isMobileHost);
   $("termuxDirPresets")?.classList.toggle("hidden", !isTermux);
+  $("androidQuickCookieCard")?.classList.toggle("hidden", !isAndroidApp);
   const browserTab = document.querySelector('#cookieModeTabs .seg-btn[data-mode="browser"]');
   if (browserTab) {
     browserTab.classList.toggle("hidden", isMobileHost);
+  }
+  const rawTip = $("rawCookieDesktopTip");
+  if (rawTip && isMobileHost) {
+    rawTip.textContent = isAndroidApp
+      ? "推荐直接使用上方「一键验证 / 登录」自动获取 Cookie；高级用户也可在此手动粘贴 Cookie 文本。"
+      : "手机端可将抓包/浏览器导出的 Cookie 文本直接粘贴到下方保存。";
+  }
+  const dyBadge = $("androidDouyinBadge");
+  if (dyBadge) {
+    const hasDy = Boolean(settings.raw_cookie_douyin && settings.raw_cookie_douyin.trim());
+    dyBadge.textContent = hasDy ? "已配置" : "未获取";
+    dyBadge.classList.toggle("ok", hasDy);
+  }
+  const biliBadge = $("androidBiliBadge");
+  if (biliBadge) {
+    const hasBili = Boolean(settings.raw_cookie_bilibili && settings.raw_cookie_bilibili.trim());
+    biliBadge.textContent = hasBili ? "已配置" : "未获取";
+    biliBadge.classList.toggle("ok", hasBili);
   }
 }
 
@@ -362,11 +416,31 @@ function renderParsedPreview(video) {
   $("videoPreviewCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
+function guessAlertPlatform(message) {
+  if (/B站|bilibili|412/i.test(message)) return "bilibili";
+  if (/抖音|douyin/i.test(message)) return "douyin";
+  const urls = detectUrlsInText($("urlInput")?.value || "");
+  if (urls.length) {
+    const p = platformOfUrl(urls[0]);
+    if (p === "bilibili" || p === "douyin") return p;
+  }
+  return "douyin";
+}
+
 function showInlineAlert(message) {
   const box = $("inlineAlert");
   $("inlineAlertText").textContent = message;
-  const isCookieIssue = /cookie|风控|412|登录/i.test(message);
-  $("btnOpenCookieQuick").classList.toggle("hidden", !isCookieIssue);
+  const isCookieIssue = /cookie|风控|412|登录|验证/i.test(message);
+  const quickBtn = $("btnOpenCookieQuick");
+  quickBtn.classList.toggle("hidden", !isCookieIssue);
+  if (isCookieIssue && hasAndroidCookieBridge()) {
+    const p = guessAlertPlatform(message);
+    quickBtn.dataset.platform = p;
+    quickBtn.textContent = p === "bilibili" ? "一键登录 B站" : "一键验证抖音";
+  } else {
+    delete quickBtn.dataset.platform;
+    quickBtn.textContent = "去配置 Cookie";
+  }
   box.classList.remove("hidden");
 }
 
@@ -645,9 +719,19 @@ function buildTaskHtml(t) {
   let errorHtml = "";
   if (t.status === "failed") {
     const hint = ERROR_HINTS[t.error_code];
+    let cookieBtnHtml = "";
+    if (hint && hint.action === "cookie") {
+      if (hasAndroidCookieBridge()) {
+        const targetPlatform = t.platform === "bilibili" ? "bilibili" : "douyin";
+        const btnText = targetPlatform === "bilibili" ? "一键登录 B站" : "一键验证抖音";
+        cookieBtnHtml = `<button class="btn btn-primary btn-sm" data-action="android-cookie-login" data-platform="${targetPlatform}" data-id="${t.id}">${btnText}</button>`;
+      } else {
+        cookieBtnHtml = `<button class="btn btn-primary-soft btn-sm" data-action="open-cookie" data-id="${t.id}">去配置 Cookie</button>`;
+      }
+    }
     const hintHtml = hint
       ? `<span class="err-code" title="错误码">${escapeHtml(t.error_code)}</span>
-         ${hint.action === "cookie" ? `<button class="btn btn-primary-soft btn-sm" data-action="open-cookie" data-id="${t.id}">去配置 Cookie</button>` : ""}`
+         ${cookieBtnHtml}`
       : "";
     errorHtml = `
       <div class="task-error">
@@ -1033,6 +1117,10 @@ function bindEvents() {
   $("btnDismissAlert").addEventListener("click", hideInlineAlert);
 
   $("btnOpenCookieQuick").addEventListener("click", () => {
+    const platform = $("btnOpenCookieQuick").dataset.platform;
+    if (platform && launchAndroidCookieLogin(platform)) {
+      return;
+    }
     const panel = $("settingsPanel");
     panel.classList.remove("hidden");
     $("btnToggleSettings").setAttribute("aria-expanded", "true");
@@ -1040,6 +1128,14 @@ function bindEvents() {
       setCookieModeTab("raw");
     }
     panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  $("btnAndroidLoginDouyin")?.addEventListener("click", () => {
+    launchAndroidCookieLogin("douyin");
+  });
+
+  $("btnAndroidLoginBili")?.addEventListener("click", () => {
+    launchAndroidCookieLogin("bilibili");
   });
 
   $("btnParse").addEventListener("click", handleParse);
@@ -1144,6 +1240,9 @@ function bindEvents() {
           body: JSON.stringify({ delete_file: false }),
         });
         await refreshTasks();
+      } else if (action === "android-cookie-login") {
+        const platform = btn.dataset.platform || "douyin";
+        launchAndroidCookieLogin(platform);
       } else if (action === "open-cookie") {
         const panel = $("settingsPanel");
         panel.classList.remove("hidden");

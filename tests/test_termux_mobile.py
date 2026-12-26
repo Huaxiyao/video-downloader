@@ -272,3 +272,17 @@ class TestAndroidApkHooks:
         assert entry_path.is_file()
         compile(entry_path.read_text(encoding="utf-8"), str(entry_path), "exec")
 
+    def test_android_apk_cookie_error_messages_guide_in_app_login(self, monkeypatch):
+        monkeypatch.setenv("VD_ANDROID_APP", "1")
+        msg_dy, code_dy = downloader.translate_error(
+            "Fresh cookies (not necessarily logged in) are needed", "douyin"
+        )
+        assert code_dy == downloader.ERR_COOKIE_REQUIRED
+        assert "一键验证抖音" in msg_dy
+        assert "选择浏览器" not in msg_dy
+
+        msg_bili, code_bili = downloader.translate_error("HTTP Error 412", "bilibili")
+        assert code_bili == downloader.ERR_COOKIE_REQUIRED
+        assert "一键登录 B站" in msg_bili
+
+
