@@ -126,9 +126,11 @@ jobs:
           NOTES="$(printf '%s\n' \
             '独立安装版 Android APK（`arm64-v8a`，支持 Android 9.0+）。' \
             '' \
-            '- 内置 Python 3.12 + 最新 `yt-dlp` + `ffmpeg 9.1`，无需安装 Termux' \
-            '- 支持 B站 / 抖音 App「分享 → 更多 → 视频下载器」直达' \
-            '- 下载完成后自动同步到手机相册 (`Movies/VideoDownloader`) / 音乐目录' \
+            '- 内置 Python 3.12 + 最新 `yt-dlp` + `ffmpeg 9.1`，支持应用内一键热更新 `yt-dlp` 内核' \
+            '- 支持剪贴板链接自动识别 + B站 / 抖音「分享 → 更多 → 视频下载器」直达' \
+            '- 支持内置一键验证抖音 / 登录 B站 Cookie 并自动重试失败任务' \
+            '- 支持多P分集 / 合集勾选批量下载、中英文字幕（`.srt`）与原图高清封面保存' \
+            '- 后台通知栏实时进度条 + 下载完成点击通知直接播放 + 自动存相册并释放重复私有缓存' \
             "- 构建提交：\`${GITHUB_SHA}\`")"
 
           if gh release view "$TAG" >/dev/null 2>&1; then

@@ -11,17 +11,20 @@ B站 & 抖音视频下载器核心引擎。
 from __future__ import annotations
 
 import glob as glob_module
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -40,6 +43,7 @@ SETTINGS_FILE = DATA_DIR / "settings.json"
 HISTORY_FILE = DATA_DIR / "history.json"
 COOKIES_TXT_FILE = DATA_DIR / "cookies.txt"
 RAW_COOKIES_CACHE_FILE = DATA_DIR / "raw_cookies_generated.txt"
+YTDLP_OVERRIDE_DIR = DATA_DIR / "yt_dlp_override"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DEFAULT_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -55,29 +59,40 @@ AV_REGEX = re.compile(r"\b(av\d+)\b", re.IGNORECASE)
 # 常见的末尾干扰标点
 TRAILING_PUNCT = ".,;:!?)】）】》」』'\"，。！？；：、…"
 
-# 同时进行的下载任务上限（其余任务排队等待，避免抢带宽与触发平台风控）
+# 同时进行的下载任务上限（默认 2，支持在设置中 1~5 调整）
 MAX_CONCURRENT_DOWNLOADS = 2
+MAX_CONCURRENT_MIN = 1
+MAX_CONCURRENT_MAX = 5
 # 内存中最多保留的任务数（超限时优先清理最旧的已结束任务）
 MAX_TASKS_IN_MEMORY = 300
 # 持久化历史记录最多保留条数
 HISTORY_KEEP_LIMIT = 200
+# 合集解析最多返回的分集条目数
+MAX_PLAYLIST_ENTRIES = 100
 
 # 允许的画质档位白名单（防止任意字符串直达 yt-dlp format 表达式）
 ALLOWED_QUALITIES = {"best", "2160", "1080", "720", "480", "360", "audio_mp3", "audio_m4a"}
 # id:<fmt> 自定义格式中 format id 允许的字符
 FORMAT_ID_REGEX = re.compile(r"[0-9A-Za-z_+\-./]+")
 
-# Cookie 配置合法取值（save_settings 白名单校验）
+# Cookie 与代理配置合法取值（save_settings 白名单校验）
 ALLOWED_COOKIE_MODES = {"none", "browser", "raw", "file"}
 ALLOWED_COOKIE_BROWSERS = {"edge", "chrome", "firefox", "brave"}
+ALLOWED_PROXY_SCHEMES = {"http", "https", "socks5", "socks5h"}
 # 设置项文本长度上限
 MAX_COOKIE_TEXT_CHARS = 20000
 MAX_PATH_CHARS = 1000
+MAX_PROXY_CHARS = 300
 MAX_TEXT_FIELD_CHARS = 2000
 # 元数据字段截断上限（prefetched_meta 净化）
 MAX_META_TITLE_CHARS = 300
 MAX_META_UPLOADER_CHARS = 200
 MAX_META_URL_CHARS = 2048
+
+# yt-dlp 内核热更新安全常量
+PYPI_YTDLP_JSON_URL = "https://pypi.org/pypi/yt-dlp/json"
+ALLOWED_WHEEL_HOSTS = ("files.pythonhosted.org",)
+MAX_WHEEL_BYTES = 20 * 1024 * 1024
 
 # 任务状态集合：进行中 / 已结束
 ACTIVE_STATUSES = ("queued", "downloading", "merging")
@@ -125,12 +140,194 @@ class DownloadDirError(ValueError):
 
 
 _on_download_complete_hook: Optional[Callable[[str], None]] = None
+_on_task_complete_hook: Optional[Callable[[dict[str, Any]], None]] = None
+_on_progress_hook: Optional[Callable[[dict[str, Any]], None]] = None
 
 
 def set_on_download_complete_hook(hook: Optional[Callable[[str], None]]) -> None:
-    """注册下载完成回调（供 Android APK 自动导入系统相册 / MediaStore 使用）。"""
+    """注册下载完成回调（单参数路径版，保持向后兼容）。"""
     global _on_download_complete_hook
     _on_download_complete_hook = hook
+
+
+def set_on_task_complete_hook(hook: Optional[Callable[[dict[str, Any]], None]]) -> None:
+    """注册下载完成详情回调（携带 task_id、title、output_path、auto_cleanup_private_copy）。"""
+    global _on_task_complete_hook
+    _on_task_complete_hook = hook
+
+
+def set_on_progress_hook(hook: Optional[Callable[[dict[str, Any]], None]]) -> None:
+    """注册下载进度摘要回调（供 Android 通知栏实时进度条使用）。"""
+    global _on_progress_hook
+    _on_progress_hook = hook
+
+
+def validate_proxy_url(proxy_url: str) -> str:
+    """校验可选代理地址（仅允许 http/https/socks5/socks5h，防注入与非法协议）。"""
+    text = (proxy_url or "").strip()
+    if not text:
+        return ""
+    if len(text) > MAX_PROXY_CHARS or any(ch.isspace() for ch in text):
+        raise InvalidInputError("代理地址无效：不能包含空格或换行，且长度不超过 300 字符")
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme.lower() not in ALLOWED_PROXY_SCHEMES or not parsed.hostname:
+        raise InvalidInputError(
+            "代理地址格式无效，仅支持 http://、https://、socks5:// 或 socks5h://（例如 http://127.0.0.1:7890）"
+        )
+    return text
+
+
+def get_ytdlp_version() -> str:
+    """返回当前生效的 yt-dlp 版本号。"""
+    try:
+        from yt_dlp import version as ydl_ver
+
+        return str(getattr(ydl_ver, "__version__", "unknown"))
+    except Exception:
+        return "unknown"
+
+
+def _build_urllib_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
+    if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        )
+    return urllib.request.build_opener()
+
+
+def check_ytdlp_latest(proxy_url: str = "", timeout: int = 12) -> dict[str, Any]:
+    """查询 PyPI 上 yt-dlp 最新版本及 pure-Python wheel 元信息。"""
+    req = urllib.request.Request(
+        PYPI_YTDLP_JSON_URL,
+        headers={"User-Agent": "video-downloader/2.0", "Accept": "application/json"},
+    )
+    opener = _build_urllib_opener(proxy_url)
+    with opener.open(req, timeout=timeout) as resp:
+        data = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
+
+    latest_version = str((data.get("info") or {}).get("version") or "").strip()
+    wheel_url = ""
+    wheel_sha256 = ""
+    for item in data.get("urls") or []:
+        filename = str(item.get("filename") or "")
+        if item.get("packagetype") == "bdist_wheel" and filename.endswith("py3-none-any.whl"):
+            wheel_url = str(item.get("url") or "")
+            wheel_sha256 = str((item.get("digests") or {}).get("sha256") or "")
+            break
+
+    current = get_ytdlp_version()
+    return {
+        "current_version": current,
+        "latest_version": latest_version,
+        "has_update": bool(latest_version and current != latest_version),
+        "wheel_url": wheel_url,
+        "wheel_sha256": wheel_sha256,
+    }
+
+
+def _safe_extract_ytdlp_wheel(wheel_path: Path, target_dir: Path) -> None:
+    """安全解压 wheel 中的 yt_dlp/ 包目录到目标目录（防 Zip Slip 路径穿越）。"""
+    target_resolved = target_dir.resolve()
+    with zipfile.ZipFile(wheel_path, "r") as zf:
+        found_pkg = False
+        for member in zf.infolist():
+            name = member.filename
+            if member.is_dir():
+                continue
+            if not (name.startswith("yt_dlp/") or ".dist-info/" in name):
+                continue
+            dest = (target_dir / name).resolve()
+            if not dest.is_relative_to(target_resolved):
+                raise ValueError(f"压缩包包含非法路径：{name}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src, dest.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            if name == "yt_dlp/__init__.py":
+                found_pkg = True
+        if not found_pkg:
+            raise ValueError("下载的 wheel 缺少 yt_dlp 核心包")
+
+
+def update_ytdlp_core(
+    override_dir: Optional[Path] = None,
+    proxy_url: str = "",
+    force: bool = False,
+    timeout: int = 30,
+) -> dict[str, Any]:
+    """在线热更新 yt-dlp 纯 Python 内核（带域名白名单 + SHA256 校验 + 原子替换）。"""
+    info = check_ytdlp_latest(proxy_url=proxy_url, timeout=min(timeout, 15))
+    current = info["current_version"]
+    latest = info["latest_version"]
+    if not latest:
+        raise RuntimeError("无法获取 PyPI 最新 yt-dlp 版本信息")
+    if not force and current == latest:
+        return {
+            "current_version": current,
+            "latest_version": latest,
+            "updated": False,
+            "restart_required": False,
+            "message": f"当前已是最新版本 ({current})",
+        }
+
+    wheel_url = info["wheel_url"]
+    expected_sha256 = info["wheel_sha256"]
+    parsed = urllib.parse.urlparse(wheel_url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not any(
+        host == allowed or host.endswith("." + allowed) for allowed in ALLOWED_WHEEL_HOSTS
+    ):
+        raise RuntimeError("yt-dlp 下载地址不在安全白名单内")
+
+    dest_dir = Path(override_dir) if override_dir is not None else YTDLP_OVERRIDE_DIR
+    dest_dir.parent.mkdir(parents=True, exist_ok=True)
+
+    req = urllib.request.Request(wheel_url, headers={"User-Agent": "video-downloader/2.0"})
+    opener = _build_urllib_opener(proxy_url)
+    with tempfile.TemporaryDirectory(dir=str(dest_dir.parent), prefix="ytdlp_upd_") as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        whl_file = tmp_dir / "yt_dlp.whl"
+        hasher = hashlib.sha256()
+        total = 0
+        with opener.open(req, timeout=timeout) as resp, whl_file.open("wb") as fh:
+            while True:
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_WHEEL_BYTES:
+                    raise RuntimeError("yt-dlp 更新包体积异常超限")
+                hasher.update(chunk)
+                fh.write(chunk)
+
+        if expected_sha256 and hasher.hexdigest().lower() != expected_sha256.lower():
+            raise RuntimeError("yt-dlp 更新包 SHA256 校验失败，已中止更新")
+
+        staging = tmp_dir / "extracted"
+        staging.mkdir(parents=True, exist_ok=True)
+        _safe_extract_ytdlp_wheel(whl_file, staging)
+
+        backup = dest_dir.with_name(dest_dir.name + ".old")
+        if backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+        if dest_dir.exists():
+            dest_dir.rename(backup)
+        try:
+            staging.rename(dest_dir)
+        except Exception:
+            if backup.exists() and not dest_dir.exists():
+                backup.rename(dest_dir)
+            raise
+        finally:
+            if backup.exists():
+                shutil.rmtree(backup, ignore_errors=True)
+
+    return {
+        "current_version": current,
+        "latest_version": latest,
+        "updated": True,
+        "restart_required": True,
+        "message": f"已下载 yt-dlp {latest}，重启应用后生效",
+    }
 
 
 def find_ffmpeg_location() -> Optional[str]:
@@ -608,12 +805,15 @@ class AppSettings:
     raw_cookie_douyin: str = ""
     raw_cookie_general: str = ""
     default_quality: str = "best"
+    proxy_url: str = ""
+    max_concurrent: int = MAX_CONCURRENT_DOWNLOADS
+    auto_cleanup_private_copy: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     def to_public_dict(self, cookies_file: Optional[Path] = None) -> dict[str, Any]:
-        """返回给前端的设置信息，敏感 Cookie 仍可编辑，同时附带 cookies.txt 是否存在状态。"""
+        """返回给前端的设置信息，敏感 Cookie 仍可编辑，同时附带环境与内核状态。"""
         data = self.to_dict()
         cf = cookies_file if cookies_file is not None else COOKIES_TXT_FILE
         try:
@@ -627,6 +827,11 @@ class AppSettings:
         data["termux_storage_ready"] = bool(
             termux and (Path.home() / "storage" / "shared").is_dir()
         )
+        data["ytdlp_version"] = get_ytdlp_version()
+        try:
+            data["ytdlp_override_active"] = (YTDLP_OVERRIDE_DIR / "yt_dlp" / "__init__.py").is_file()
+        except OSError:
+            data["ytdlp_override_active"] = False
         return data
 
 
@@ -653,6 +858,10 @@ class DownloadTask:
     filename: str = ""
     error: str = ""
     error_code: str = ""
+    download_subtitles: bool = False
+    gallery_uri: str = ""
+    gallery_label: str = ""
+    private_cleaned: bool = False
     created_at: float = field(default_factory=time.time)
     finished_at: Optional[float] = None
 
@@ -695,26 +904,38 @@ class DownloadManager:
         if data_dir is not None:
             data_dir = Path(data_dir)
             data_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir = data_dir if data_dir is not None else DATA_DIR
         self.settings_file = data_dir / "settings.json" if data_dir else SETTINGS_FILE
         self.history_file = data_dir / "history.json" if data_dir else HISTORY_FILE
         self.cookies_txt_file = data_dir / "cookies.txt" if data_dir else COOKIES_TXT_FILE
         self.raw_cookies_cache_file = (
             data_dir / "raw_cookies_generated.txt" if data_dir else RAW_COOKIES_CACHE_FILE
         )
+        self.ytdlp_override_dir = (
+            data_dir / "yt_dlp_override" if data_dir else YTDLP_OVERRIDE_DIR
+        )
         self.settings = self._load_settings()
         self.tasks: dict[str, DownloadTask] = {}
         self.task_order: list[str] = []
         self._cancel_flags: dict[str, threading.Event] = {}
         # 并发下载槽位：与 self._lock 共享同一把 RLock
-        self._max_concurrent = MAX_CONCURRENT_DOWNLOADS
+        self._max_concurrent = max(
+            MAX_CONCURRENT_MIN,
+            min(MAX_CONCURRENT_MAX, int(self.settings.max_concurrent or MAX_CONCURRENT_DOWNLOADS)),
+        )
         self._active_downloads = 0
         self._slot_cond = threading.Condition(self._lock)
+        self._last_progress_emit = 0.0
         self._ffmpeg_path = find_ffmpeg_location()
         self._load_history()
 
     def public_settings(self) -> dict[str, Any]:
-        """返回给前端的设置（自动带上当前实例的 cookies.txt 状态）。"""
-        return self.settings.to_public_dict(self.cookies_txt_file)
+        """返回给前端的设置（自动带上当前实例的 cookies.txt 状态与内核状态）。"""
+        data = self.settings.to_public_dict(self.cookies_txt_file)
+        data["ytdlp_override_active"] = (
+            self.ytdlp_override_dir / "yt_dlp" / "__init__.py"
+        ).is_file()
+        return data
 
     @staticmethod
     def _backup_corrupt_file(path: Path) -> None:
@@ -734,9 +955,15 @@ class DownloadManager:
                 valid_fields = {f for f in AppSettings.__dataclass_fields__}
                 filtered = {k: v for k, v in raw.items() if k in valid_fields}
                 settings = AppSettings(**filtered)
-                # 确保下载目录合法
+                # 确保下载目录与并发数合法
                 if not settings.download_dir:
                     settings.download_dir = str(detect_default_download_dir())
+                try:
+                    settings.max_concurrent = max(
+                        MAX_CONCURRENT_MIN, min(MAX_CONCURRENT_MAX, int(settings.max_concurrent))
+                    )
+                except (TypeError, ValueError):
+                    settings.max_concurrent = MAX_CONCURRENT_DOWNLOADS
                 return settings
             except Exception:
                 # 设置文件损坏：备份后使用默认设置，避免反复解析失败
@@ -748,6 +975,28 @@ class DownloadManager:
             for key, value in updates.items():
                 if not hasattr(self.settings, key) or value is None:
                     continue
+                if key == "auto_cleanup_private_copy":
+                    if isinstance(value, bool):
+                        flag = value
+                    else:
+                        flag = str(value).strip().lower() in ("1", "true", "yes", "on")
+                    setattr(self.settings, key, flag)
+                    continue
+                if key == "max_concurrent":
+                    try:
+                        n = int(value)
+                    except (TypeError, ValueError):
+                        raise InvalidInputError(
+                            f"并发数必须为 {MAX_CONCURRENT_MIN}~{MAX_CONCURRENT_MAX} 之间的整数"
+                        ) from None
+                    if not (MAX_CONCURRENT_MIN <= n <= MAX_CONCURRENT_MAX):
+                        raise InvalidInputError(
+                            f"并发数必须在 {MAX_CONCURRENT_MIN}~{MAX_CONCURRENT_MAX} 之间"
+                        )
+                    setattr(self.settings, key, n)
+                    self._max_concurrent = n
+                    self._slot_cond.notify_all()
+                    continue
                 text = str(value).strip()
                 if key == "download_dir":
                     if not text or len(text) > MAX_PATH_CHARS:
@@ -758,6 +1007,8 @@ class DownloadManager:
                     except OSError as exc:
                         raise DownloadDirError(f"无法创建下载目录「{p}」：{exc}") from exc
                     setattr(self.settings, key, str(p))
+                elif key == "proxy_url":
+                    setattr(self.settings, key, validate_proxy_url(text))
                 elif key == "cookie_mode":
                     if text not in ALLOWED_COOKIE_MODES:
                         raise InvalidInputError(
@@ -850,6 +1101,8 @@ class DownloadManager:
         }
         if self._ffmpeg_path:
             opts["ffmpeg_location"] = self._ffmpeg_path
+        if self.settings.proxy_url:
+            opts["proxy"] = self.settings.proxy_url
 
         if platform == "bilibili":
             opts["http_headers"]["Referer"] = "https://www.bilibili.com/"
@@ -889,14 +1142,16 @@ class DownloadManager:
 
     # ---------- 视频解析 ----------
 
-    def parse_video(self, raw_text: str) -> dict[str, Any]:
+    def parse_video(self, raw_text: str, include_playlist: bool = False) -> dict[str, Any]:
         extracted = extract_url_from_text(raw_text)
         url = resolve_short_url_if_needed(extracted["url"])
         platform = detect_platform(url)
 
         opts = self._build_ydl_base_opts(platform)
         opts["skip_download"] = True
-        opts["noplaylist"] = True
+        opts["noplaylist"] = not bool(include_playlist)
+        if include_playlist:
+            opts["extract_flat"] = "in_playlist"
 
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -912,24 +1167,52 @@ class DownloadManager:
             err.code = ERR_PARSE_FAILED
             raise err
 
-        # 如果解析结果是合集/多P，优先展示当前主条目信息
+        # 如果解析结果是合集/多P，保留完整分集清单供前端勾选，同时以首条目展示主元信息
+        playlist_title = ""
+        playlist_entries: list[dict[str, Any]] = []
         if info.get("_type") == "playlist" and info.get("entries"):
             entries = [e for e in info["entries"] if e]
             if entries:
-                info = entries[0]
+                playlist_title = str(info.get("title") or "")
+                base_url = str(info.get("webpage_url") or url).split("?", 1)[0]
+                for idx, entry in enumerate(entries[:MAX_PLAYLIST_ENTRIES], start=1):
+                    entry_url = str(entry.get("webpage_url") or entry.get("url") or "").strip()
+                    if not entry_url.startswith(("http://", "https://")):
+                        if platform == "bilibili":
+                            entry_url = f"{base_url}?p={idx}"
+                        else:
+                            entry_url = url
+                    playlist_entries.append(
+                        {
+                            "index": idx,
+                            "id": str(entry.get("id") or f"p{idx}"),
+                            "title": str(entry.get("title") or f"第 {idx} 集"),
+                            "url": entry_url,
+                            "duration_text": format_duration(entry.get("duration")),
+                        }
+                    )
+                primary = dict(entries[0])
+                # extract_flat 模式下首条目可能缺少封面或作者，回退到合集级字段
+                if not primary.get("thumbnail") and info.get("thumbnail"):
+                    primary["thumbnail"] = info["thumbnail"]
+                if not primary.get("uploader") and (info.get("uploader") or info.get("channel")):
+                    primary["uploader"] = info.get("uploader") or info.get("channel")
+                info = primary
 
         qualities = summarize_available_qualities(info)
         return {
             "url": info.get("webpage_url") or url,
             "platform": platform,
             "id": info.get("id") or "",
-            "title": info.get("title") or "未命名视频",
+            "title": info.get("title") or playlist_title or "未命名视频",
             "uploader": info.get("uploader") or info.get("channel") or "未知作者",
             "duration": info.get("duration"),
             "duration_text": format_duration(info.get("duration")),
             "thumbnail": info.get("thumbnail") or "",
             "view_count": info.get("view_count"),
             "qualities": qualities,
+            "playlist_title": playlist_title if len(playlist_entries) > 1 else "",
+            "playlist_entries": playlist_entries if len(playlist_entries) > 1 else [],
         }
 
     # ---------- 创建与执行下载任务 ----------
@@ -940,6 +1223,7 @@ class DownloadManager:
         quality: str = "best",
         quality_label: str = "",
         prefetched_meta: Optional[dict[str, Any]] = None,
+        download_subtitles: bool = False,
     ) -> DownloadTask:
         extracted = extract_url_from_text(raw_text)
         url = extracted["url"]
@@ -975,6 +1259,7 @@ class DownloadManager:
             quality=quality or "best",
             quality_label=q_label,
             status="queued",
+            download_subtitles=bool(download_subtitles),
         )
         if prefetched_meta:
             # 净化前端传入的预解析元数据：截断长度、校验 URL 协议
@@ -1130,6 +1415,7 @@ class DownloadManager:
                     task.eta = 0
                     if d.get("filename"):
                         final_filepath_holder["last"] = d["filename"]
+            self._emit_progress_summary(force=(status == "finished"))
 
         def postprocessor_hook(d: dict[str, Any]) -> None:
             if cancel_event.is_set():
@@ -1151,12 +1437,18 @@ class DownloadManager:
                 "postprocessor_hooks": [postprocessor_hook],
             }
         )
+        if task.download_subtitles:
+            opts["writesubtitles"] = True
+            opts["writeautomaticsub"] = True
+            opts["subtitleslangs"] = ["zh-Hans", "zh-CN", "zh", "zh-Hant", "en"]
+            opts["subtitlesformat"] = "srt/best"
         if postprocessors:
             opts["postprocessors"] = postprocessors
         if merge_fmt:
             opts["merge_output_format"] = merge_fmt
 
         try:
+            self._emit_progress_summary(force=True)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(resolved_url, download=True)
                 if info:
@@ -1201,6 +1493,7 @@ class DownloadManager:
                                 task.downloaded_bytes = size
 
             completed_output = ""
+            completed_meta: Optional[dict[str, Any]] = None
             with self._lock:
                 # 极端竞态：下载刚完成时用户点了取消/暂停。
                 # 暂停且文件已完整落盘 → 直接标记完成，避免重下浪费；其余以用户操作为准
@@ -1218,6 +1511,15 @@ class DownloadManager:
                     task.eta = 0
                     task.finished_at = time.time()
                     completed_output = task.output_path
+                    if completed_output:
+                        completed_meta = {
+                            "task_id": task.id,
+                            "title": task.title,
+                            "output_path": completed_output,
+                            "auto_cleanup_private_copy": bool(
+                                self.settings.auto_cleanup_private_copy
+                            ),
+                        }
             if completed_output:
                 scan_media_file_if_termux(completed_output)
                 if _on_download_complete_hook is not None:
@@ -1225,6 +1527,11 @@ class DownloadManager:
                         _on_download_complete_hook(completed_output)
                     except Exception as exc:
                         print(f"[警告] 下载完成回调执行失败：{exc}", file=sys.stderr)
+                if _on_task_complete_hook is not None and completed_meta is not None:
+                    try:
+                        _on_task_complete_hook(completed_meta)
+                    except Exception as exc:
+                        print(f"[警告] 任务完成详情回调执行失败：{exc}", file=sys.stderr)
         except DownloadCancelled:
             # 暂停请求：保留 .part 断点供继续下载；取消请求：清理临时文件
             with self._lock:
@@ -1254,6 +1561,7 @@ class DownloadManager:
                 self._cleanup_part_files(final_filepath_holder)
         finally:
             self._persist_history()
+            self._emit_progress_summary(force=True)
 
     # ---------- 查询与控制 ----------
 
@@ -1348,3 +1656,193 @@ class DownloadManager:
                 self._cancel_flags.pop(tid, None)
             self._persist_history()
             return len(to_remove)
+
+    def _emit_progress_summary(self, force: bool = False) -> None:
+        """节流推送当前活跃任务摘要给原生通知栏（Android APK 进度条）。"""
+        hook = _on_progress_hook
+        if hook is None:
+            return
+        now = time.monotonic()
+        with self._lock:
+            if not force and (now - self._last_progress_emit) < 0.7:
+                return
+            self._last_progress_emit = now
+            active = [
+                self.tasks[tid]
+                for tid in self.task_order
+                if tid in self.tasks and self.tasks[tid].status in ACTIVE_STATUSES
+            ]
+            if not active:
+                summary: dict[str, Any] = {
+                    "active_count": 0,
+                    "status": "idle",
+                    "title": "",
+                    "progress": 0,
+                    "speed": 0.0,
+                    "eta": -1,
+                }
+            else:
+                primary = next((t for t in active if t.status in ("downloading", "merging")), active[0])
+                summary = {
+                    "active_count": len(active),
+                    "status": primary.status,
+                    "title": primary.title,
+                    "progress": int(round(max(0.0, min(100.0, primary.progress)))),
+                    "speed": float(primary.speed or 0.0),
+                    "eta": int(primary.eta) if primary.eta is not None else -1,
+                }
+        try:
+            hook(summary)
+        except Exception as exc:
+            print(f"[警告] 进度通知回调失败：{exc}", file=sys.stderr)
+
+    def mark_task_exported_to_gallery(
+        self,
+        task_id: str,
+        gallery_uri: str,
+        gallery_label: str = "",
+        cleaned_private: bool = False,
+    ) -> bool:
+        """记录任务已导出到手机公共相册（MediaStore URI）及私有副本是否已释放。"""
+        with self._lock:
+            task = self.tasks.get(task_id)
+            if not task:
+                return False
+            task.gallery_uri = str(gallery_uri or "").strip()
+            task.gallery_label = str(gallery_label or "").strip()
+            if cleaned_private:
+                task.private_cleaned = True
+            self._persist_history()
+            return True
+
+    def get_storage_stats(self) -> dict[str, Any]:
+        """统计下载目录磁盘占用与可清理缓存项。"""
+        dl_dir = Path(self.settings.download_dir)
+        total_bytes = 0
+        file_count = 0
+        temp_bytes = 0
+        temp_count = 0
+        exported_bytes = 0
+        exported_count = 0
+
+        with self._lock:
+            exported_paths = {
+                os.path.normpath(t.output_path)
+                for t in self.tasks.values()
+                if t.output_path and t.gallery_uri
+            }
+
+        if dl_dir.is_dir():
+            for entry in dl_dir.iterdir():
+                if not entry.is_file():
+                    continue
+                try:
+                    sz = entry.stat().st_size
+                except OSError:
+                    continue
+                total_bytes += sz
+                file_count += 1
+                name = entry.name
+                if ".part" in name or name.endswith(".ytdl"):
+                    temp_bytes += sz
+                    temp_count += 1
+                elif os.path.normpath(str(entry)) in exported_paths:
+                    exported_bytes += sz
+                    exported_count += 1
+
+        return {
+            "download_dir": str(dl_dir),
+            "total_bytes": total_bytes,
+            "file_count": file_count,
+            "temp_bytes": temp_bytes,
+            "temp_count": temp_count,
+            "exported_private_bytes": exported_bytes,
+            "exported_private_count": exported_count,
+        }
+
+    def cleanup_storage(self, mode: str = "temp") -> dict[str, Any]:
+        """清理下载目录缓存：temp（残留分片）、exported（已存相册的私有副本）、all_finished（全部已结束任务文件）。"""
+        if mode not in ("temp", "exported", "all_finished"):
+            raise InvalidInputError(f"不支持的清理模式：{mode}")
+
+        dl_dir = Path(self.settings.download_dir)
+        removed_files = 0
+        freed_bytes = 0
+        if not dl_dir.is_dir():
+            return {"removed_files": 0, "freed_bytes": 0}
+
+        with self._lock:
+            active_or_paused_names = {
+                t.filename
+                for t in self.tasks.values()
+                if t.status in (*ACTIVE_STATUSES, "paused") and t.filename
+            }
+            exported_tasks = [
+                t for t in self.tasks.values() if t.output_path and t.gallery_uri
+            ]
+            finished_tasks = [
+                t for t in self.tasks.values() if t.status in FINISHED_STATUSES and t.output_path
+            ]
+
+        if mode == "temp":
+            for entry in dl_dir.iterdir():
+                if not entry.is_file():
+                    continue
+                name = entry.name
+                if ".part" not in name and not name.endswith(".ytdl"):
+                    continue
+                # 不删除正在下载或已暂停（保留断点）任务的临时文件
+                if any(base and name.startswith(base) for base in active_or_paused_names):
+                    continue
+                try:
+                    sz = entry.stat().st_size
+                    entry.unlink()
+                    removed_files += 1
+                    freed_bytes += sz
+                except OSError:
+                    pass
+        elif mode == "exported":
+            with self._lock:
+                for t in exported_tasks:
+                    p = Path(t.output_path)
+                    if p.is_file():
+                        try:
+                            sz = p.stat().st_size
+                            p.unlink()
+                            t.private_cleaned = True
+                            removed_files += 1
+                            freed_bytes += sz
+                        except OSError:
+                            pass
+                if removed_files:
+                    self._persist_history()
+        elif mode == "all_finished":
+            with self._lock:
+                for t in finished_tasks:
+                    p = Path(t.output_path)
+                    if p.is_file():
+                        try:
+                            sz = p.stat().st_size
+                            p.unlink()
+                            if t.gallery_uri:
+                                t.private_cleaned = True
+                            removed_files += 1
+                            freed_bytes += sz
+                        except OSError:
+                            pass
+                if removed_files:
+                    self._persist_history()
+
+        return {"removed_files": removed_files, "freed_bytes": freed_bytes}
+
+    def check_ytdlp_update(self) -> dict[str, Any]:
+        """检查 yt-dlp 是否有新版本。"""
+        return check_ytdlp_latest(proxy_url=self.settings.proxy_url)
+
+    def update_ytdlp(self, force: bool = False) -> dict[str, Any]:
+        """执行 yt-dlp 纯 Python 内核热更新。"""
+        return update_ytdlp_core(
+            override_dir=self.ytdlp_override_dir,
+            proxy_url=self.settings.proxy_url,
+            force=force,
+        )

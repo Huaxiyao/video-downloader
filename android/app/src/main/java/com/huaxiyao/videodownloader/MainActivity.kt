@@ -2,6 +2,8 @@ package com.huaxiyao.videodownloader
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -30,6 +32,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.Executors
 
@@ -42,6 +46,8 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingSharedText: String? = null
     private var baseServerUrl: String? = null
+    private var pageLoaded = false
+    private var lastDetectedClip: String = ""
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private inner class AndroidWebBridge {
@@ -52,7 +58,61 @@ class MainActivity : AppCompatActivity() {
                 else -> CookieLoginActivity.PLATFORM_DOUYIN
             }
             runOnUiThread {
-                cookieLoginLauncher.launch(CookieLoginActivity.createIntent(this@MainActivity, normalized))
+                cookieLoginLauncher.launch(
+                    CookieLoginActivity.createIntent(this@MainActivity, normalized)
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun openContentUri(uriString: String, mime: String) {
+            if (uriString.isBlank()) return
+            runOnUiThread {
+                runCatching {
+                    MediaStoreExporter.openContentUri(
+                        this@MainActivity,
+                        Uri.parse(uriString),
+                        mime
+                    )
+                }.onFailure { err ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        "无法打开相册文件：${err.message}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getAppVersion(): String {
+            return runCatching {
+                val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(
+                        packageName,
+                        PackageManager.PackageInfoFlags.of(0)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0)
+                }
+                pi.versionName ?: "2.0.0"
+            }.getOrDefault("2.0.0")
+        }
+
+        @JavascriptInterface
+        fun restartApp() {
+            ioExecutor.execute {
+                DownloaderService.shutdownSynchronously()
+                runOnUiThread {
+                    val launch = packageManager.getLaunchIntentForPackage(packageName)
+                    if (launch != null) {
+                        val restart = Intent.makeRestartActivityTask(launch.component)
+                        startActivity(restart)
+                    }
+                    finishAffinity()
+                    webView.postDelayed({ Runtime.getRuntime().exit(0) }, 250L)
+                }
             }
         }
     }
@@ -126,10 +186,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && pageLoaded) {
+            checkClipboardForVideoLink()
+        }
+    }
+
     override fun onDestroy() {
         DownloaderService.removeReadyListener(readyListener)
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        ioExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -174,6 +242,14 @@ class MainActivity : AppCompatActivity() {
                         startActivity(Intent(Intent.ACTION_VIEW, uri))
                     }
                     return true
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    pageLoaded = true
+                    if (hasWindowFocus()) {
+                        checkClipboardForVideoLink()
+                    }
                 }
             }
             webChromeClient = object : WebChromeClient() {
@@ -235,6 +311,21 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
     }
 
+    private fun checkClipboardForVideoLink() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        if (!cm.hasPrimaryClip()) return
+        val text = runCatching {
+            cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+        }.getOrNull() ?: return
+        if (text.isEmpty() || text == lastDetectedClip || text.length > 2000) return
+        if (!CLIP_LINK_PATTERN.containsMatchIn(text)) return
+
+        lastDetectedClip = text
+        val js = "window.onAndroidClipboardDetected && " +
+            "window.onAndroidClipboardDetected(${JSONObject.quote(text)});"
+        webView.evaluateJavascript(js, null)
+    }
+
     private fun captureSharedIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
@@ -248,6 +339,7 @@ class MainActivity : AppCompatActivity() {
         val shared = pendingSharedText
         if (!shared.isNullOrEmpty()) {
             pendingSharedText = null
+            lastDetectedClip = shared
             val encoded = URLEncoder.encode(shared, "UTF-8")
             webView.loadUrl("$baseUrl/?text=$encoded")
         } else if (webView.url.isNullOrEmpty()) {
@@ -263,16 +355,56 @@ class MainActivity : AppCompatActivity() {
             ioExecutor.execute {
                 val localPath = DownloaderService.getTaskFilePath(taskId)
                 val file = if (localPath.isNotEmpty()) File(localPath) else null
-                val dest = if (file != null && file.isFile) {
+                val result = if (file != null && file.isFile) {
                     MediaStoreExporter.exportToPublicGallery(applicationContext, file)
                 } else {
                     null
                 }
+                if (result != null && result.uri != null) {
+                    DownloaderService.markTaskExported(taskId, result.uri.toString(), result.label, false)
+                }
                 runOnUiThread {
-                    if (dest != null) {
-                        Toast.makeText(this, "已保存到手机$dest", Toast.LENGTH_LONG).show()
+                    if (result != null) {
+                        Toast.makeText(this, "已保存到手机${result.label}", Toast.LENGTH_LONG).show()
                     } else {
-                        Toast.makeText(this, "保存失败：本地文件不存在", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "文件已存入相册或本地缓存已释放", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        } else if (path == "/api/proxy-image") {
+            // 支持解析预览页「保存高清封面」直接写入手机相册 Pictures/VideoDownloader
+            ioExecutor.execute {
+                val savedLabel = runCatching {
+                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10_000
+                        readTimeout = 15_000
+                    }
+                    try {
+                        if (conn.responseCode != 200) return@runCatching null
+                        val ctype = (conn.contentType ?: "image/jpeg").lowercase()
+                        val ext = when {
+                            ctype.contains("png") -> "png"
+                            ctype.contains("webp") -> "webp"
+                            else -> "jpg"
+                        }
+                        val tmpFile = File(cacheDir, "cover_${System.currentTimeMillis()}.$ext")
+                        conn.inputStream.use { input ->
+                            tmpFile.outputStream().use { out -> input.copyTo(out) }
+                        }
+                        try {
+                            MediaStoreExporter.exportToPublicGallery(applicationContext, tmpFile)?.label
+                        } finally {
+                            tmpFile.delete()
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrNull()
+                runOnUiThread {
+                    if (savedLabel != null) {
+                        Toast.makeText(this, "封面已保存到手机$savedLabel", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "封面保存失败，请稍后重试", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -289,5 +421,12 @@ class MainActivity : AppCompatActivity() {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+    }
+
+    companion object {
+        private val CLIP_LINK_PATTERN = Regex(
+            "(https?://[^\\s]+|\\bBV[0-9A-Za-z]{10}\\b|\\bav\\d+\\b)",
+            RegexOption.IGNORE_CASE
+        )
     }
 }

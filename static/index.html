@@ -159,16 +159,114 @@
           <button id="btnSaveSettings" class="btn btn-primary">保存 Cookie 设置</button>
         </div>
       </div>
+
+      <!-- 高级下载与网络设置 -->
+      <div class="setting-group setting-divider">
+        <label class="setting-label">下载与网络高级设置</label>
+        <div class="advanced-grid">
+          <div class="advanced-field">
+            <label for="selectMaxConcurrent" class="sub-label">同时下载任务数</label>
+            <select id="selectMaxConcurrent" class="select-input">
+              <option value="1">1 个（最稳 / 省电）</option>
+              <option value="2" selected>2 个（推荐）</option>
+              <option value="3">3 个</option>
+              <option value="4">4 个</option>
+              <option value="5">5 个（高速）</option>
+            </select>
+          </div>
+          <div class="advanced-field advanced-field-wide">
+            <label for="inputProxyUrl" class="sub-label">可选代理地址（留空直连；填写后可顺带下载 YouTube / X / TikTok）</label>
+            <input
+              id="inputProxyUrl"
+              type="text"
+              class="text-input"
+              placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+            />
+          </div>
+        </div>
+        <label id="androidCleanupRow" class="check-row hidden">
+          <input id="chkAutoCleanupPrivate" type="checkbox" checked />
+          <span>导出到手机相册后自动清理 App 私有副本（省一半手机存储空间，仍可直接点击播放）</span>
+        </label>
+        <div class="settings-footer">
+          <button id="btnSaveAdvanced" type="button" class="btn btn-primary-soft">保存网络与并发设置</button>
+        </div>
+      </div>
+
+      <!-- 内核热更新与缓存管理 -->
+      <div class="setting-group setting-divider">
+        <label class="setting-label">内核热更新与存储缓存</label>
+        <div class="maintenance-list">
+          <div class="maintenance-row">
+            <div class="maintenance-info">
+              <div class="maintenance-title">
+                <span>yt-dlp 下载内核</span>
+                <span id="ytdlpVersionPill" class="pill pill-muted">检测中...</span>
+              </div>
+              <span id="ytdlpUpdateHint" class="helper-inline">如遇 B站 / 抖音改版解析失败，可一键热更新内核（免重装 APK）</span>
+            </div>
+            <div class="maintenance-actions">
+              <button id="btnUpdateYtdlp" type="button" class="btn btn-secondary btn-sm">检查 / 更新内核</button>
+              <button id="btnRestartApp" type="button" class="btn btn-primary btn-sm hidden">重启立即生效</button>
+            </div>
+          </div>
+
+          <div class="maintenance-row">
+            <div class="maintenance-info">
+              <div class="maintenance-title">
+                <span>本地下载缓存</span>
+                <span id="storageStatsPill" class="pill pill-muted">统计中...</span>
+              </div>
+              <span id="storageStatsDetail" class="helper-inline">可随时清理残留分片或已存相册的私有缓存</span>
+            </div>
+            <div class="maintenance-actions">
+              <button id="btnCleanTemp" type="button" class="btn btn-ghost btn-sm">清理残留分片</button>
+              <button id="btnCleanExported" type="button" class="btn btn-secondary btn-sm hidden">释放已存相册缓存</button>
+            </div>
+          </div>
+
+          <div id="androidVersionRow" class="maintenance-row hidden">
+            <div class="maintenance-info">
+              <div class="maintenance-title">
+                <span>Android 客户端</span>
+                <span id="androidVersionPill" class="pill pill-ok">v2.0.0</span>
+              </div>
+              <span class="helper-inline">内置 Python 3.12 + FFmpeg 9.1 · 纯离线本地引擎</span>
+            </div>
+            <div class="maintenance-actions">
+              <a
+                class="btn btn-ghost btn-sm"
+                href="https://github.com/Huaxiyao/video-downloader/releases/tag/latest-apk"
+                target="_blank"
+                rel="noopener"
+              >查看 Releases 新版</a>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- 主输入卡片 -->
     <main>
+      <!-- 智能剪贴板检测浮条（Android 切回前台自动嗅探） -->
+      <section id="clipboardBanner" class="card clipboard-banner hidden" role="region" aria-label="剪贴板链接检测">
+        <div class="clipboard-banner-info">
+          <span id="clipboardBadge" class="badge badge-other">剪贴板链接</span>
+          <span id="clipboardUrlText" class="clipboard-url"></span>
+        </div>
+        <div class="clipboard-banner-actions">
+          <button id="btnClipDownload" type="button" class="btn btn-primary btn-sm">立即下载</button>
+          <button id="btnClipParse" type="button" class="btn btn-secondary btn-sm">填入并解析</button>
+          <button id="btnClipDismiss" type="button" class="btn btn-ghost btn-sm">忽略</button>
+        </div>
+      </section>
+
       <section class="card hero-card">
         <div class="input-header">
           <div class="platform-hints">
             <span class="badge badge-bili">B站 Bilibili</span>
             <span class="badge badge-douyin">抖音 Douyin</span>
-            <span class="hint-desc">支持完整网址、b23.tv / v.douyin.com 短链、BV号及整段 App 分享口令</span>
+            <span class="hint-desc">支持完整网址、b23.tv / v.douyin.com 短链、BV号、多P合集及整段 App 分享口令</span>
           </div>
         </div>
 
@@ -201,7 +299,7 @@
           </div>
           <div id="batchList" class="batch-list"></div>
           <div class="batch-panel-foot">
-            <span class="helper-inline">将以当前所选画质提交勾选的链接（并发上限 2，其余自动排队）</span>
+            <span class="helper-inline">将以当前所选画质提交勾选的链接（其余自动排队）</span>
             <button id="btnBatchSubmit" class="btn btn-primary" type="button">下载勾选项 (0)</button>
           </div>
         </div>
@@ -267,12 +365,36 @@
             <h2 id="previewTitle" class="preview-title"></h2>
             <p class="quality-heading">选择下载格式 / 画质：</p>
             <div id="qualityChips" class="quality-chips"></div>
+            <div class="preview-options">
+              <label class="check-row">
+                <input id="chkDownloadSubtitles" type="checkbox" />
+                <span>同时尝试下载中英文字幕 (SRT)</span>
+              </label>
+            </div>
             <div class="preview-actions">
               <button id="btnStartParsedDownload" class="btn btn-primary" type="button">
                 开始下载所选格式
               </button>
+              <a id="btnSaveCover" class="btn btn-secondary hidden" href="#" download>保存高清封面</a>
+              <button id="btnParsePlaylist" class="btn btn-primary-soft hidden" type="button">解析多P / 合集</button>
               <button id="btnClosePreview" class="btn btn-ghost" type="button">收起</button>
             </div>
+          </div>
+        </div>
+
+        <!-- 多 P / 合集分集勾选列表 -->
+        <div id="playlistBox" class="batch-panel hidden">
+          <div class="batch-panel-head">
+            <span id="playlistBoxTitle" class="batch-panel-title">合集分集列表</span>
+            <span id="playlistCount" class="count-pill">0</span>
+            <span class="batch-panel-spacer"></span>
+            <button id="btnPlaylistSelectAll" class="btn btn-ghost btn-sm" type="button">全选</button>
+            <button id="btnPlaylistInvert" class="btn btn-ghost btn-sm" type="button">反选</button>
+          </div>
+          <div id="playlistList" class="batch-list"></div>
+          <div class="batch-panel-foot">
+            <span class="helper-inline">将以当前选中的画质批量下载所选分集</span>
+            <button id="btnPlaylistSubmit" class="btn btn-primary" type="button">下载所选分集 (0)</button>
           </div>
         </div>
       </section>

@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -11,6 +12,12 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.Locale
+
+data class ExportResult(
+    val uri: Uri?,
+    val label: String,
+    val mime: String,
+)
 
 object MediaStoreExporter {
 
@@ -26,16 +33,19 @@ object MediaStoreExporter {
             "m4a" -> "audio/mp4"
             "aac" -> "audio/aac"
             "flac" -> "audio/flac"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
             else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: "application/octet-stream"
         }
     }
 
     /**
-     * 将已下载的音视频文件导出到手机公共相册 / 音乐 / 下载目录（Android 10+ 走 MediaStore，无需额外存储权限）。
-     * 返回可读的保存位置描述，失败返回 null。
+     * 将已下载的音视频/图片文件导出到手机公共相册 / 音乐 / 图片 / 下载目录。
+     * Android 10+ 走 MediaStore，无需申请额外存储权限，并返回可用于直接播放的 content:// URI。
      */
-    fun exportToPublicGallery(context: Context, sourceFile: File): String? {
+    fun exportToPublicGallery(context: Context, sourceFile: File): ExportResult? {
         if (!sourceFile.isFile) return null
         val mime = guessMimeType(sourceFile)
 
@@ -46,7 +56,14 @@ object MediaStoreExporter {
                 arrayOf(mime),
                 null
             )
-            return sourceFile.absolutePath
+            val uri = runCatching {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    sourceFile
+                )
+            }.getOrNull()
+            return ExportResult(uri = uri, label = sourceFile.absolutePath, mime = mime)
         }
 
         val (collection, relativePath, label) = when {
@@ -59,6 +76,11 @@ object MediaStoreExporter {
                 MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
                 "${Environment.DIRECTORY_MUSIC}/$SUB_FOLDER",
                 "音乐 (Music/$SUB_FOLDER)"
+            )
+            mime.startsWith("image/") -> Triple(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                "${Environment.DIRECTORY_PICTURES}/$SUB_FOLDER",
+                "相册 (Pictures/$SUB_FOLDER)"
             )
             else -> Triple(
                 MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
@@ -87,7 +109,7 @@ object MediaStoreExporter {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
             resolver.update(itemUri, done, null, null)
-            label
+            ExportResult(uri = itemUri, label = label, mime = mime)
         } catch (t: Throwable) {
             runCatching { resolver.delete(itemUri, null, null) }
             null
@@ -103,9 +125,18 @@ object MediaStoreExporter {
             "${context.packageName}.fileprovider",
             file
         )
-        val mime = guessMimeType(file)
+        openContentUri(context, uri, guessMimeType(file))
+    }
+
+    /**
+     * 通过 content:// URI 调用系统播放器或应用选择器打开（支持已释放私有副本的相册文件）。
+     */
+    fun openContentUri(context: Context, uri: Uri, mime: String = "video/*") {
+        val resolvedMime = mime.ifBlank {
+            context.contentResolver.getType(uri) ?: "video/*"
+        }
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
+            setDataAndType(uri, resolvedMime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

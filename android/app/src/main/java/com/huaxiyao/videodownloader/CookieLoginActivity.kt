@@ -172,6 +172,52 @@ class CookieLoginActivity : AppCompatActivity() {
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
 
+        // 便捷辅助栏：刷新页面 / 清除旧 Cookie 重试
+        val helperBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+
+        val reloadBtn = Button(this).apply {
+            text = "刷新页面"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setBackgroundColor(Color.TRANSPARENT)
+            minHeight = dp(30)
+            minimumHeight = dp(30)
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            setOnClickListener { webView.reload() }
+        }
+
+        val clearBtn = Button(this).apply {
+            text = "清除旧 Cookie 重新验证"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setBackgroundColor(Color.TRANSPARENT)
+            minHeight = dp(30)
+            minimumHeight = dp(30)
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            setOnClickListener {
+                val cm = CookieManager.getInstance()
+                cm.removeAllCookies {
+                    cm.flush()
+                    runOnUiThread {
+                        statusBanner.setBackgroundColor(Color.parseColor("#1E293B"))
+                        statusBanner.setTextColor(Color.parseColor("#E2E8F0"))
+                        statusBanner.text = "已清除旧 Cookie，正在重新加载页面..."
+                        (importButton.background as? GradientDrawable)?.setColor(
+                            Color.parseColor("#5B7CFA")
+                        )
+                        webView.reload()
+                    }
+                }
+            }
+        }
+        helperBar.addView(reloadBtn)
+        helperBar.addView(clearBtn)
+
         // 内置验证/登录 WebView
         webView = WebView(this).apply {
             setBackgroundColor(Color.WHITE)
@@ -224,6 +270,13 @@ class CookieLoginActivity : AppCompatActivity() {
         )
         root.addView(
             statusBanner,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        root.addView(
+            helperBar,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT

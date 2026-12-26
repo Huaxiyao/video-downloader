@@ -388,8 +388,10 @@ class AppRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
-    def _proxy_image(self, image_url: str) -> None:
-        """代理 B站 / 抖音封面图（带域名白名单与内网防护），解决防盗链 403 问题。"""
+    def _proxy_image(
+        self, image_url: str, download: bool = False, download_name: str = ""
+    ) -> None:
+        """代理 B站 / 抖音封面图（带域名白名单与内网防护），解决防盗链 403 问题；支持 ?download=1 保存原图。"""
         try:
             data, ctype = fetch_image_safe(image_url)
         except ValueError as exc:
@@ -406,7 +408,18 @@ class AppRequestHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "public, max-age=3600")
+        if download:
+            ext = mimetypes.guess_extension(ctype.split(";")[0].strip().lower()) or ".jpg"
+            if ext == ".jpe":
+                ext = ".jpg"
+            safe_stem = "".join(
+                ch if ch not in '\\/:*?"<>|\r\n' else "_" for ch in (download_name or "cover")
+            ).strip(" ._")[:64] or "cover"
+            encoded = urllib.parse.quote(f"{safe_stem}{ext}")
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{encoded}")
+            self.send_header("Cache-Control", "no-store")
+        else:
+            self.send_header("Cache-Control", "public, max-age=3600")
         self.end_headers()
         self.wfile.write(data)
 
@@ -539,13 +552,30 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "tasks": manager.list_tasks()})
             return
 
+        if path == "/api/storage":
+            self._send_json({"ok": True, "storage": manager.get_storage_stats()})
+            return
+
+        if path == "/api/ytdlp/status":
+            pub = manager.public_settings()
+            self._send_json(
+                {
+                    "ok": True,
+                    "version": pub.get("ytdlp_version", "unknown"),
+                    "override_active": bool(pub.get("ytdlp_override_active", False)),
+                }
+            )
+            return
+
         if path == "/api/events":
             self._stream_events()
             return
 
         if path == "/api/proxy-image":
             img_url = (query.get("url") or [""])[0]
-            self._proxy_image(img_url)
+            dl_flag = (query.get("download") or [""])[0] in ("1", "true")
+            dl_name = (query.get("name") or [""])[0]
+            self._proxy_image(img_url, download=dl_flag, download_name=dl_name)
             return
 
         if path.startswith("/api/file/"):
@@ -596,7 +626,8 @@ class AppRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/parse":
-                info = manager.parse_video(body.get("text", ""))
+                include_playlist = bool(body.get("include_playlist", False))
+                info = manager.parse_video(body.get("text", ""), include_playlist=include_playlist)
                 self._send_json({"ok": True, "video": info})
                 return
 
@@ -605,13 +636,44 @@ class AppRequestHandler(BaseHTTPRequestHandler):
                 quality = body.get("quality", "best")
                 quality_label = body.get("quality_label", "")
                 meta = body.get("meta")
+                download_subtitles = bool(body.get("download_subtitles", False))
                 task = manager.create_download_task(
                     raw_text=raw_text,
                     quality=quality,
                     quality_label=quality_label,
                     prefetched_meta=meta if isinstance(meta, dict) else None,
+                    download_subtitles=download_subtitles,
                 )
                 self._send_json({"ok": True, "task": task.to_dict()})
+                return
+
+            if path == "/api/storage/cleanup":
+                mode = str(body.get("mode", "temp") or "temp").strip()
+                res = manager.cleanup_storage(mode=mode)
+                self._send_json(
+                    {"ok": True, **res, "storage": manager.get_storage_stats()}
+                )
+                return
+
+            if path == "/api/ytdlp/check":
+                try:
+                    res = manager.check_ytdlp_update()
+                except Exception as exc:
+                    raise RuntimeError(f"检查内核更新失败：{exc}") from exc
+                self._send_json({"ok": True, **res})
+                return
+
+            if path == "/api/ytdlp/update":
+                force = bool(body.get("force", False))
+                try:
+                    res = manager.update_ytdlp(force=force)
+                except ValueError:
+                    raise
+                except Exception as exc:
+                    raise RuntimeError(f"更新 yt-dlp 内核失败：{exc}") from exc
+                self._send_json(
+                    {"ok": True, **res, "settings": manager.public_settings()}
+                )
                 return
 
             if path == "/api/settings":

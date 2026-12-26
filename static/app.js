@@ -13,6 +13,9 @@ const state = {
   taskNodes: new Map(), // id -> { el, signature }，DOM 复用避免轮询全量重建
   speedHistory: new Map(), // id -> [{ speed, pct }]，绘制实时速度曲线
   batchItems: [], // 批量解析面板的链接列表
+  playlistEntries: [], // 多P/合集分集勾选列表
+  clipboardCandidate: "", // Android 切回前台自动嗅探到的剪贴板文本
+  pendingRetryAction: null, // 一键登录导入 Cookie 后自动重试的上次动作
   pollTimer: null,
   slowPollTimer: null,
   sse: null,
@@ -261,9 +264,10 @@ function hasAndroidCookieBridge() {
   return Boolean(window.AndroidBridge && typeof window.AndroidBridge.openCookieLogin === "function");
 }
 
-function launchAndroidCookieLogin(platform) {
+function launchAndroidCookieLogin(platform, retryAction = null) {
   const target = platform === "bilibili" ? "bilibili" : "douyin";
   if (hasAndroidCookieBridge()) {
+    state.pendingRetryAction = retryAction;
     window.AndroidBridge.openCookieLogin(target);
     return true;
   }
@@ -278,6 +282,8 @@ window.onAndroidCookieCaptured = async (platform, cookie) => {
   } else {
     payload.raw_cookie_douyin = cookie;
   }
+  const pending = state.pendingRetryAction;
+  state.pendingRetryAction = null;
   try {
     const data = await apiFetch("/api/settings", {
       method: "POST",
@@ -286,11 +292,56 @@ window.onAndroidCookieCaptured = async (platform, cookie) => {
     applySettingsToUI(data.settings);
     hideInlineAlert();
     const label = target === "bilibili" ? "B站" : "抖音";
+    if (pending && pending.type === "task" && pending.taskId) {
+      const old = state.tasks.find((t) => t.id === pending.taskId);
+      if (old) {
+        showToast(`已导入${label} Cookie，正在自动重试下载...`, "success");
+        await submitDownload({
+          text: old.raw_input || old.url,
+          quality: old.quality,
+          qualityLabel: old.quality_label,
+          downloadSubtitles: Boolean(old.download_subtitles),
+        });
+        return;
+      }
+    } else if (pending && pending.type === "parse") {
+      showToast(`已导入${label} Cookie，正在自动重新解析...`, "success");
+      await handleParse(Boolean(pending.includePlaylist));
+      return;
+    }
     showToast(`已自动导入${label} Cookie，现在可以直接重试下载！`, "success");
   } catch (err) {
     showToast(`导入 Cookie 失败：${err.message}`, "error");
   }
 };
+
+// Android 切回前台自动嗅探剪贴板链接
+window.onAndroidClipboardDetected = (text) => {
+  const raw = String(text || "").trim();
+  if (!raw) return;
+  const currentInput = ($("urlInput")?.value || "").trim();
+  if (raw === currentInput) return;
+  const urls = detectUrlsInText(raw);
+  if (!urls.length) return;
+  state.clipboardCandidate = raw;
+  const firstUrl = urls[0];
+  const meta = PLATFORM_META[platformOfUrl(firstUrl)] || PLATFORM_META.other;
+  const badge = $("clipboardBadge");
+  if (badge) {
+    badge.className = `badge ${meta.cls}`;
+    badge.textContent = urls.length > 1 ? `剪贴板 ${urls.length} 个链接` : `剪贴板 · ${meta.label}`;
+  }
+  const urlText = $("clipboardUrlText");
+  if (urlText) {
+    urlText.textContent = urls.length > 1 ? `${firstUrl} 等 ${urls.length} 个链接` : firstUrl;
+  }
+  $("clipboardBanner")?.classList.remove("hidden");
+};
+
+function hideClipboardBanner() {
+  state.clipboardCandidate = "";
+  $("clipboardBanner")?.classList.add("hidden");
+}
 
 function applySettingsToUI(settings) {
   state.settings = settings;
@@ -298,6 +349,15 @@ function applySettingsToUI(settings) {
   $("selectBrowser").value = settings.cookie_browser || "edge";
   $("inputCookieBili").value = settings.raw_cookie_bilibili || "";
   $("inputCookieDouyin").value = settings.raw_cookie_douyin || "";
+  if ($("selectMaxConcurrent")) {
+    $("selectMaxConcurrent").value = String(settings.max_concurrent || 2);
+  }
+  if ($("inputProxyUrl")) {
+    $("inputProxyUrl").value = settings.proxy_url || "";
+  }
+  if ($("chkAutoCleanupPrivate")) {
+    $("chkAutoCleanupPrivate").checked = settings.auto_cleanup_private_copy !== false;
+  }
   setCookieModeTab(settings.cookie_mode || "none");
 
   const hasCookieActive = settings.cookie_mode && settings.cookie_mode !== "none";
@@ -316,6 +376,14 @@ function applySettingsToUI(settings) {
     ffEl.className = "pill pill-warn";
   }
 
+  const ytdlpPill = $("ytdlpVersionPill");
+  if (ytdlpPill && settings.ytdlp_version) {
+    ytdlpPill.textContent = settings.ytdlp_override_active
+      ? `v${settings.ytdlp_version} (热更新)`
+      : `v${settings.ytdlp_version}`;
+    ytdlpPill.className = "pill pill-ok";
+  }
+
   // 安卓移动端（Termux / 独立 APK）模式自适应：隐藏桌面专属按钮
   const isTermux = Boolean(settings.is_termux);
   const isAndroidApp = Boolean(settings.is_android_app) || hasAndroidCookieBridge();
@@ -325,6 +393,14 @@ function applySettingsToUI(settings) {
   $("btnShowShortcuts")?.classList.toggle("hidden", isMobileHost);
   $("termuxDirPresets")?.classList.toggle("hidden", !isTermux);
   $("androidQuickCookieCard")?.classList.toggle("hidden", !isAndroidApp);
+  $("androidCleanupRow")?.classList.toggle("hidden", !isAndroidApp);
+  $("androidVersionRow")?.classList.toggle("hidden", !isAndroidApp);
+  if (isAndroidApp && window.AndroidBridge && typeof window.AndroidBridge.getAppVersion === "function") {
+    const verEl = $("androidVersionPill");
+    if (verEl) {
+      verEl.textContent = `v${window.AndroidBridge.getAppVersion()}`;
+    }
+  }
   const browserTab = document.querySelector('#cookieModeTabs .seg-btn[data-mode="browser"]');
   if (browserTab) {
     browserTab.classList.toggle("hidden", isMobileHost);
@@ -371,7 +447,170 @@ async function saveSettings(partial) {
   }
 }
 
-// ---------- 视频解析与画质选择 ----------
+function renderStorageStats(storage) {
+  if (!storage) return;
+  const pill = $("storageStatsPill");
+  const detail = $("storageStatsDetail");
+  const cleanExpBtn = $("btnCleanExported");
+  if (pill) {
+    pill.textContent = `${formatBytes(storage.total_bytes || 0)} · ${storage.file_count || 0} 个文件`;
+    pill.className = "pill pill-muted";
+  }
+  if (detail) {
+    const parts = [];
+    if (storage.temp_count > 0) {
+      parts.push(`残留临时文件 ${storage.temp_count} 个 (${formatBytes(storage.temp_bytes)})`);
+    }
+    if (storage.exported_private_count > 0) {
+      parts.push(`已存相册的私有副本 ${storage.exported_private_count} 个 (${formatBytes(storage.exported_private_bytes)})`);
+    }
+    detail.textContent = parts.length ? parts.join(" · ") : "目录干净，暂无可回收临时缓存";
+  }
+  if (cleanExpBtn) {
+    cleanExpBtn.classList.toggle("hidden", !(storage.exported_private_count > 0));
+  }
+}
+
+async function loadStorageStats() {
+  try {
+    const data = await apiFetch("/api/storage");
+    renderStorageStats(data.storage);
+  } catch {
+    // 非关键统计静默忽略
+  }
+}
+
+async function handleCleanupStorage(mode) {
+  try {
+    const data = await apiFetch("/api/storage/cleanup", {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    });
+    renderStorageStats(data.storage);
+    if (data.removed_files > 0) {
+      showToast(`已清理 ${data.removed_files} 个文件，释放 ${formatBytes(data.freed_bytes)}`, "success");
+      await refreshTasks();
+    } else {
+      showToast("没有需要清理的缓存文件");
+    }
+  } catch (err) {
+    showToast(`清理失败：${err.message}`, "error");
+  }
+}
+
+async function handleUpdateYtdlp() {
+  const btn = $("btnUpdateYtdlp");
+  const hint = $("ytdlpUpdateHint");
+  btn.disabled = true;
+  btn.textContent = "检查并下载中...";
+  try {
+    const data = await apiFetch("/api/ytdlp/update", {
+      method: "POST",
+      body: JSON.stringify({ force: false }),
+    });
+    if (data.settings) applySettingsToUI(data.settings);
+    if (hint) hint.textContent = data.message || "内核检查完成";
+    if (data.updated) {
+      showToast(data.message || `已下载 yt-dlp ${data.latest_version}`, "success");
+      if (
+        data.restart_required &&
+        window.AndroidBridge &&
+        typeof window.AndroidBridge.restartApp === "function"
+      ) {
+        $("btnRestartApp")?.classList.remove("hidden");
+      }
+    } else {
+      showToast(data.message || "当前已是最新版本", "success");
+    }
+  } catch (err) {
+    if (hint) hint.textContent = err.message;
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "检查 / 更新内核";
+  }
+}
+
+// ---------- 视频解析、合集选集与画质选择 ----------
+
+function renderPlaylistEntries(title, entries) {
+  const box = $("playlistBox");
+  const list = $("playlistList");
+  if (!Array.isArray(entries) || entries.length <= 1) {
+    state.playlistEntries = [];
+    box?.classList.add("hidden");
+    return;
+  }
+  state.playlistEntries = entries.map((e) => ({ ...e, checked: true }));
+  if ($("playlistBoxTitle")) {
+    $("playlistBoxTitle").textContent = title ? `合集：${title}` : "合集分集列表";
+  }
+  list.innerHTML = "";
+  state.playlistEntries.forEach((ep, idx) => {
+    const row = document.createElement("label");
+    row.className = `batch-item ${ep.checked ? "checked" : ""}`;
+    row.innerHTML = `
+      <input type="checkbox" ${ep.checked ? "checked" : ""} data-ep-idx="${idx}" />
+      <span class="playlist-ep-idx">P${ep.index}</span>
+      <span class="playlist-ep-title" title="${escapeHtml(ep.title)}">${escapeHtml(ep.title)}</span>
+      ${ep.duration_text && ep.duration_text !== "--:--" ? `<span class="playlist-ep-dur">${escapeHtml(ep.duration_text)}</span>` : ""}
+    `;
+    row.querySelector("input").addEventListener("change", (ev) => {
+      state.playlistEntries[idx].checked = ev.target.checked;
+      row.classList.toggle("checked", ev.target.checked);
+      updatePlaylistCount();
+    });
+    list.appendChild(row);
+  });
+  updatePlaylistCount();
+  box?.classList.remove("hidden");
+}
+
+function updatePlaylistCount() {
+  const n = state.playlistEntries.filter((e) => e.checked).length;
+  if ($("playlistCount")) $("playlistCount").textContent = `${n}/${state.playlistEntries.length}`;
+  if ($("btnPlaylistSubmit")) {
+    $("btnPlaylistSubmit").textContent = `下载所选分集 (${n})`;
+    $("btnPlaylistSubmit").disabled = n === 0;
+  }
+}
+
+async function submitPlaylistDownload() {
+  const selected = state.playlistEntries.filter((e) => e.checked);
+  if (!selected.length) return;
+  const wantSubs = Boolean($("chkDownloadSubtitles")?.checked);
+  let ok = 0;
+  let fail = 0;
+  for (const ep of selected) {
+    try {
+      await apiFetch("/api/download", {
+        method: "POST",
+        body: JSON.stringify({
+          text: ep.url,
+          quality: state.selectedQuality,
+          quality_label: state.selectedQualityLabel,
+          download_subtitles: wantSubs,
+          meta: {
+            title: `P${ep.index} ${ep.title}`,
+            uploader: state.parsedVideo?.uploader || "",
+            thumbnail: state.parsedVideo?.thumbnail || "",
+            duration_text: ep.duration_text || "--:--",
+            url: ep.url,
+          },
+        }),
+      });
+      ok++;
+    } catch {
+      fail++;
+    }
+  }
+  if (fail > 0) {
+    showToast(`已提交 ${ok} 个分集，${fail} 个提交失败`, "error");
+  } else {
+    showToast(`已批量提交 ${ok} 个分集下载任务`, "success");
+  }
+  await refreshTasks();
+}
 
 function renderParsedPreview(video) {
   state.parsedVideo = video;
@@ -383,10 +622,16 @@ function renderParsedPreview(video) {
   $("previewDuration").textContent = video.duration_text || "--:--";
 
   const img = $("previewThumb");
+  const saveCoverBtn = $("btnSaveCover");
   if (video.thumbnail) {
     img.src = proxyImageUrl(video.thumbnail);
+    if (saveCoverBtn) {
+      saveCoverBtn.href = `/api/proxy-image?url=${encodeURIComponent(video.thumbnail)}&download=1&name=${encodeURIComponent(video.title || "cover")}`;
+      saveCoverBtn.classList.remove("hidden");
+    }
   } else {
     img.removeAttribute("src");
+    saveCoverBtn?.classList.add("hidden");
   }
 
   const chipsWrap = $("qualityChips");
@@ -411,6 +656,14 @@ function renderParsedPreview(video) {
     });
     chipsWrap.appendChild(btn);
   });
+
+  const hasPlaylist = Array.isArray(video.playlist_entries) && video.playlist_entries.length > 1;
+  renderPlaylistEntries(video.playlist_title || video.title, video.playlist_entries || []);
+  const parsePlBtn = $("btnParsePlaylist");
+  if (parsePlBtn) {
+    const showPlBtn = !hasPlaylist && (video.platform === "bilibili" || /list=|playlist/i.test(video.url || ""));
+    parsePlBtn.classList.toggle("hidden", !showPlBtn);
+  }
 
   $("videoPreviewCard").classList.remove("hidden");
   $("videoPreviewCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -448,7 +701,7 @@ function hideInlineAlert() {
   $("inlineAlert").classList.add("hidden");
 }
 
-async function handleParse() {
+async function handleParse(includePlaylist = false) {
   hideInlineAlert();
   const raw = $("urlInput").value.trim();
   if (!raw) {
@@ -460,15 +713,22 @@ async function handleParse() {
   const btn = $("btnParse");
   const label = btn.querySelector(".btn-label");
   btn.disabled = true;
-  label.textContent = "正在解析...";
+  label.textContent = includePlaylist ? "正在解析合集..." : "正在解析...";
 
   try {
     const data = await apiFetch("/api/parse", {
       method: "POST",
-      body: JSON.stringify({ text: raw }),
+      body: JSON.stringify({ text: raw, include_playlist: Boolean(includePlaylist) }),
     });
     renderParsedPreview(data.video);
-    showToast("解析成功，请选择画质后下载", "success");
+    const epCount = (data.video.playlist_entries || []).length;
+    if (epCount > 1) {
+      showToast(`已解析出 ${epCount} 个分集，可勾选批量下载`, "success");
+    } else if (includePlaylist) {
+      showToast("该链接为单个视频（未检测到多P合集）");
+    } else {
+      showToast("解析成功，请选择画质后下载", "success");
+    }
   } catch (err) {
     showInlineAlert(err.message);
     showToast(err.message, "error");
@@ -478,7 +738,7 @@ async function handleParse() {
   }
 }
 
-async function submitDownload({ text, quality, qualityLabel, meta }) {
+async function submitDownload({ text, quality, qualityLabel, meta, downloadSubtitles = false }) {
   try {
     await apiFetch("/api/download", {
       method: "POST",
@@ -487,6 +747,7 @@ async function submitDownload({ text, quality, qualityLabel, meta }) {
         quality,
         quality_label: qualityLabel,
         meta: meta || null,
+        download_subtitles: Boolean(downloadSubtitles),
       }),
     });
     showToast("已加入下载任务", "success");
@@ -618,6 +879,8 @@ function taskSignature(t) {
     t.id,
     t.status,
     t.file_exists ? 1 : 0,
+    t.gallery_uri || "",
+    t.private_cleaned ? 1 : 0,
     t.error || "",
     t.error_code || "",
     t.thumbnail ? 1 : 0,
@@ -688,14 +951,25 @@ function buildTaskHtml(t) {
   } else if (t.status === "completed") {
     const isMobileHost = Boolean(state.settings?.is_termux || state.settings?.is_android_app);
     const fileUrl = `/api/file/${encodeURIComponent(t.id)}`;
-    const fileActions = t.file_exists
-      ? isMobileHost
-        ? `<a class="btn btn-primary-soft btn-sm" href="${fileUrl}?inline=1" target="_blank" rel="noopener">在线播放</a>
+    const galleryBadge = t.gallery_uri
+      ? `<span class="gallery-chip" title="${escapeHtml(t.gallery_label || "已存入手机相册")}">已存相册</span>`
+      : "";
+    let fileActions = "";
+    if (t.file_exists) {
+      fileActions = isMobileHost
+        ? `${galleryBadge}
+           <a class="btn btn-primary-soft btn-sm" href="${fileUrl}?inline=1" target="_blank" rel="noopener">在线播放</a>
            <a class="btn btn-secondary btn-sm" href="${fileUrl}" download>保存到手机</a>
            <button class="btn btn-ghost btn-sm" data-action="reveal" data-id="${t.id}">系统打开</button>`
         : `<button class="btn btn-primary-soft btn-sm" data-action="reveal" data-id="${t.id}">打开文件夹</button>
-           <a class="btn btn-secondary btn-sm" href="${fileUrl}" download>浏览器保存</a>`
-      : `<span class="helper-inline">本地文件已移动</span>`;
+           <a class="btn btn-secondary btn-sm" href="${fileUrl}" download>浏览器保存</a>
+           <button class="btn btn-danger-ghost btn-sm" data-action="delete-with-file" data-id="${t.id}">删记录+文件</button>`;
+    } else if (t.gallery_uri) {
+      fileActions = `${galleryBadge}
+        <button class="btn btn-primary-soft btn-sm" data-action="open-gallery" data-uri="${escapeHtml(t.gallery_uri)}" data-id="${t.id}">相册播放</button>`;
+    } else {
+      fileActions = `<span class="helper-inline">本地文件已移动</span>`;
+    }
     actionsHtml = `
       ${fileActions}
       <button class="btn btn-ghost btn-sm" data-action="retry" data-id="${t.id}">重新下载</button>
@@ -1009,6 +1283,9 @@ function bindEvents() {
     const panel = $("settingsPanel");
     const isHidden = panel.classList.toggle("hidden");
     $("btnToggleSettings").setAttribute("aria-expanded", String(!isHidden));
+    if (!isHidden) {
+      loadStorageStats();
+    }
   });
 
   $("btnOpenDirTop").addEventListener("click", async () => {
@@ -1078,6 +1355,47 @@ function bindEvents() {
     });
   });
 
+  $("btnSaveAdvanced")?.addEventListener("click", () => {
+    saveSettings({
+      max_concurrent: Number($("selectMaxConcurrent")?.value || 2),
+      proxy_url: ($("inputProxyUrl")?.value || "").trim(),
+      auto_cleanup_private_copy: Boolean($("chkAutoCleanupPrivate")?.checked),
+    });
+  });
+
+  $("btnUpdateYtdlp")?.addEventListener("click", handleUpdateYtdlp);
+  $("btnRestartApp")?.addEventListener("click", () => {
+    if (window.AndroidBridge && typeof window.AndroidBridge.restartApp === "function") {
+      window.AndroidBridge.restartApp();
+    }
+  });
+  $("btnCleanTemp")?.addEventListener("click", () => handleCleanupStorage("temp"));
+  $("btnCleanExported")?.addEventListener("click", () => handleCleanupStorage("exported"));
+
+  // 智能剪贴板浮条
+  $("btnClipDownload")?.addEventListener("click", () => {
+    const text = state.clipboardCandidate;
+    if (!text) return;
+    $("urlInput").value = text;
+    quickExtractPreview(text);
+    hideClipboardBanner();
+    const sel = $("quickQuality");
+    const quality = sel.value;
+    const qualityLabel = sel.options[sel.selectedIndex]?.textContent || quality;
+    submitDownload({ text, quality, qualityLabel });
+  });
+
+  $("btnClipParse")?.addEventListener("click", () => {
+    const text = state.clipboardCandidate;
+    if (!text) return;
+    $("urlInput").value = text;
+    quickExtractPreview(text);
+    hideClipboardBanner();
+    handleParse(false);
+  });
+
+  $("btnClipDismiss")?.addEventListener("click", hideClipboardBanner);
+
   $("urlInput").addEventListener("input", (e) => {
     quickExtractPreview(e.target.value);
   });
@@ -1118,7 +1436,7 @@ function bindEvents() {
 
   $("btnOpenCookieQuick").addEventListener("click", () => {
     const platform = $("btnOpenCookieQuick").dataset.platform;
-    if (platform && launchAndroidCookieLogin(platform)) {
+    if (platform && launchAndroidCookieLogin(platform, { type: "parse", includePlaylist: false })) {
       return;
     }
     const panel = $("settingsPanel");
@@ -1138,7 +1456,20 @@ function bindEvents() {
     launchAndroidCookieLogin("bilibili");
   });
 
-  $("btnParse").addEventListener("click", handleParse);
+  $("btnParse").addEventListener("click", () => handleParse(false));
+  $("btnParsePlaylist")?.addEventListener("click", () => handleParse(true));
+
+  $("btnPlaylistSelectAll")?.addEventListener("click", () => {
+    state.playlistEntries.forEach((e) => (e.checked = true));
+    renderPlaylistEntries(state.parsedVideo?.playlist_title || "", state.playlistEntries);
+  });
+
+  $("btnPlaylistInvert")?.addEventListener("click", () => {
+    state.playlistEntries.forEach((e) => (e.checked = !e.checked));
+    renderPlaylistEntries(state.parsedVideo?.playlist_title || "", state.playlistEntries);
+  });
+
+  $("btnPlaylistSubmit")?.addEventListener("click", submitPlaylistDownload);
 
   $("btnQuickDownload").addEventListener("click", () => {
     const raw = $("urlInput").value.trim();
@@ -1160,6 +1491,7 @@ function bindEvents() {
       quality: state.selectedQuality,
       qualityLabel: state.selectedQualityLabel,
       meta: state.parsedVideo,
+      downloadSubtitles: Boolean($("chkDownloadSubtitles")?.checked),
     });
   });
 
@@ -1234,15 +1566,27 @@ function bindEvents() {
           method: "POST",
           body: "{}",
         });
-      } else if (action === "delete") {
+      } else if (action === "open-gallery") {
+        const uri = btn.dataset.uri || "";
+        if (uri && window.AndroidBridge && typeof window.AndroidBridge.openContentUri === "function") {
+          window.AndroidBridge.openContentUri(uri, "");
+        } else {
+          showToast("请直接在手机相册（Movies/VideoDownloader）中查看");
+        }
+      } else if (action === "delete" || action === "delete-with-file") {
+        const deleteFile = action === "delete-with-file";
         await apiFetch(`/api/tasks/${encodeURIComponent(id)}/delete`, {
           method: "POST",
-          body: JSON.stringify({ delete_file: false }),
+          body: JSON.stringify({ delete_file: deleteFile }),
         });
+        if (deleteFile) {
+          showToast("已删除记录与本地文件", "success");
+          loadStorageStats();
+        }
         await refreshTasks();
       } else if (action === "android-cookie-login") {
         const platform = btn.dataset.platform || "douyin";
-        launchAndroidCookieLogin(platform);
+        launchAndroidCookieLogin(platform, { type: "task", taskId: id });
       } else if (action === "open-cookie") {
         const panel = $("settingsPanel");
         panel.classList.remove("hidden");
@@ -1258,6 +1602,7 @@ function bindEvents() {
             text: old.raw_input || old.url,
             quality: old.quality,
             qualityLabel: old.quality_label,
+            downloadSubtitles: Boolean(old.download_subtitles),
           });
         }
       }
@@ -1276,7 +1621,7 @@ function bindEvents() {
   });
 }
 
-// ---------- URL 参数预填（配合安卓 分享 → Termux 直达） ----------
+// ---------- URL 参数预填（配合安卓 分享 → Termux / APK 直达） ----------
 
 async function handleQueryParams() {
   const params = new URLSearchParams(window.location.search);
@@ -1296,7 +1641,7 @@ async function handleQueryParams() {
     const qualityLabel = sel.options[sel.selectedIndex]?.textContent || quality;
     await submitDownload({ text: shared, quality, qualityLabel });
   } else if (auto === "parse") {
-    await handleParse();
+    await handleParse(false);
   } else {
     showToast("已接收分享链接，点击「立即下载」或「解析选画质」", "success");
   }
