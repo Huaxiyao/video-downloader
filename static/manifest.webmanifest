@@ -1,18 +1,29 @@
 {
   "name": "B站 & 抖音视频下载器",
   "short_name": "视频下载器",
-  "description": "本地 B站 & 抖音视频与音频下载工具（支持 Termux 手机本地运行）",
+  "description": "本地 B站 & 抖音视频与音频下载工具（支持安卓本地运行）",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b1020",
-  "theme_color": "#5b7cfa",
+  "background_color": "#0F1525",
+  "theme_color": "#0F1525",
   "lang": "zh-CN",
   "icons": [
     {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
       "src": "/icon.svg",
       "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/svg+xml"
     }
   ]
 }
