@@ -59,8 +59,8 @@ class TestPauseDuringDownload:
         wait_for_status(mgr, task.id, "paused", timeout=10)
 
         # 继续 = 以相同参数重新提交任务，yt-dlp 依据 continuedl 从 .part 断点续传
-        resumed = mgr.create_download_task(task.raw_input, quality=task.quality)
         FAKE.mode = "instant"
+        resumed = mgr.create_download_task(task.raw_input, quality=task.quality)
         wait_for_status(mgr, resumed.id, "completed", timeout=10)
         assert resumed.url == task.url
 
